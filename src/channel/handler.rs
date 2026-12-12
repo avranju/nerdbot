@@ -181,6 +181,10 @@ impl ChannelMessageHandler {
         // Phase 1: Resolve address and sender without downloading attachments
         let (address, sender_email, sender_full_name, _) =
             crate::zulip::update::resolve_zulip_message_for_user(msg, bot_email, bot.user_id());
+        let sender = SenderIdentity::new(sender_email, Some(sender_full_name));
+
+        // Phase 2: Check access policy BEFORE downloading attachments
+        self.check_allowlist(&address, &sender)?;
         if address.thread_id.is_none() {
             bot.cache_typing_recipient_ids(
                 &address.conversation_id,
@@ -191,11 +195,6 @@ impl ChannelMessageHandler {
                 ),
             );
         }
-
-        let sender = SenderIdentity::new(sender_email, Some(sender_full_name));
-
-        // Phase 2: Check access policy BEFORE downloading attachments
-        self.check_allowlist(&address, &sender)?;
 
         if self.config.channels.zulip.ingress == crate::config::ZulipIngress::Webhook
             && !self

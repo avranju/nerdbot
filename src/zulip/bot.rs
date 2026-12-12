@@ -197,6 +197,7 @@ pub struct ZulipUserInfo {
 
 // ── ZulipBot ────────────────────────────────────────────────────────
 
+type TypingCache = HashMap<String, (std::time::Instant, Vec<i64>)>;
 /// Low-level Zulip Bot API client.
 ///
 /// All API calls use Basic authentication with the bot's email and API key.
@@ -214,7 +215,7 @@ pub struct ZulipBot {
     /// This is more stable than email for detecting self-sent messages because
     /// Zulip may expose a visibility-controlled event email for human accounts.
     user_id: Arc<Mutex<Option<i64>>>,
-    typing_recipient_ids: Arc<Mutex<HashMap<String, Vec<i64>>>>,
+    typing_recipient_ids: Arc<Mutex<TypingCache>>,
 }
 
 impl ZulipBot {
@@ -284,15 +285,29 @@ impl ZulipBot {
             return;
         }
         if let Ok(mut cache) = self.typing_recipient_ids.lock() {
-            cache.insert(conversation_id.to_string(), user_ids);
+            cache.retain(|_, (time, _)| time.elapsed().as_secs() < 600);
+            if cache.len() >= 256
+                && let Some(old) = cache
+                    .iter()
+                    .min_by_key(|(_, v)| v.0)
+                    .map(|(k, _)| k.clone())
+            {
+                cache.remove(&old);
+            }
+            cache.insert(
+                conversation_id.to_string(),
+                (std::time::Instant::now(), user_ids),
+            );
         }
     }
 
     pub fn typing_recipient_ids(&self, conversation_id: &str) -> Option<Vec<i64>> {
-        self.typing_recipient_ids
-            .lock()
-            .ok()
-            .and_then(|cache| cache.get(conversation_id).cloned())
+        self.typing_recipient_ids.lock().ok().and_then(|cache| {
+            cache
+                .get(conversation_id)
+                .filter(|(time, _)| time.elapsed().as_secs() < 600)
+                .map(|(_, ids)| ids.clone())
+        })
     }
 
     /// Fetch the bot's user info from Zulip (includes full_name).
