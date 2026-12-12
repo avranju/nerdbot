@@ -86,6 +86,7 @@ fn test_tool_context_clone_run_mode() {
     let ctx = ToolContext {
         run_mode: nerdbot::agent::run_mode::AgentRunMode::ScheduledJob {
             job_id: "job-1".into(),
+            creator: None,
             default_address: nerdbot::channel::ConversationAddress::telegram_chat(789),
             notify_on_completion: true,
         },

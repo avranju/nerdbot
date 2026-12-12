@@ -44,6 +44,23 @@ pub async fn run_scheduled_job(
         .await?
         .ok_or_else(|| AgentError::Scheduler(format!("Job {} not found in database", job_id)))?;
     let owner_address = job.owner_address();
+    let creator =
+        sqlx::query_scalar::<_, Option<String>>("SELECT creator_id FROM scheduled_jobs WHERE id=?")
+            .bind(job_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|e| AgentError::Storage(e.to_string()))?
+            .map(|id| crate::channel::SenderIdentity::new(id, None));
+    if creator.is_none() && !access_policy.allowed_senders.is_empty()
+        || !access_policy.is_allowed(
+            &owner_address,
+            creator
+                .as_ref()
+                .unwrap_or(&crate::channel::SenderIdentity::new(String::new(), None)),
+        )
+    {
+        return Err(AgentError::PermissionDenied);
+    }
 
     let session =
         match crate::storage::sessions::get_session_for_address(&pool, &owner_address).await? {
@@ -91,6 +108,7 @@ pub async fn run_scheduled_job(
     let agent_ctx = crate::agent::agent_loop::AgentContext {
         run_mode: crate::agent::run_mode::AgentRunMode::ScheduledJob {
             job_id: job_id.to_string(),
+            creator,
             default_address: owner_address.clone(),
             notify_on_completion: job.notify_on_completion,
         },

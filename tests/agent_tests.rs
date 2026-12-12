@@ -52,6 +52,7 @@ fn test_interactive_reply_no_internal_chat() {
 fn test_scheduled_job_chat_id() {
     let mode = AgentRunMode::ScheduledJob {
         job_id: "job-123".into(),
+        creator: None,
         default_address: nerdbot::channel::ConversationAddress::telegram_chat(111_111_111),
         notify_on_completion: true,
     };
@@ -66,6 +67,7 @@ fn test_scheduled_job_chat_id() {
 fn test_scheduled_job_no_notify() {
     let mode = AgentRunMode::ScheduledJob {
         job_id: "job-456".into(),
+        creator: None,
         default_address: nerdbot::channel::ConversationAddress::telegram_chat(222_222_222),
         notify_on_completion: false,
     };
@@ -111,6 +113,7 @@ fn test_agent_run_mode_clone() {
 fn test_agent_run_mode_debug() {
     let mode = AgentRunMode::ScheduledJob {
         job_id: "j1".into(),
+        creator: None,
         default_address: nerdbot::channel::ConversationAddress::telegram_chat(1),
         notify_on_completion: false,
     };
@@ -134,6 +137,7 @@ fn test_agent_run_mode_serialize_interactive() {
 fn test_agent_run_mode_serialize_scheduled() {
     let mode = AgentRunMode::ScheduledJob {
         job_id: "my-job".into(),
+        creator: None,
         default_address: nerdbot::channel::ConversationAddress::telegram_chat(789),
         notify_on_completion: true,
     };

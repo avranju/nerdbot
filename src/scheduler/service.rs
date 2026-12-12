@@ -147,6 +147,20 @@ impl SchedulerService {
                         let next_run = job.next_run_at.unwrap_or(now);
 
                         if next_run <= now {
+                            let active = match job.owner_channel_id.as_str() {
+                                "telegram" => config.channels.telegram.enabled,
+                                "zulip" => config.channels.zulip.enabled,
+                                _ => false,
+                            };
+                            if !active {
+                                if let Err(e) =
+                                    crate::storage::jobs::disable_job(&pool, &job.id).await
+                                {
+                                    error!(error=%e,"Failed to disable orphaned job");
+                                    tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+                                }
+                                continue;
+                            }
                             let mut next_run_at = None;
                             let mut enabled = false;
 

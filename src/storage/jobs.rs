@@ -258,6 +258,14 @@ pub async fn create_job_full(
     pool: &SqlitePool,
     input: CreateJobInput,
 ) -> Result<StoredJob, AgentError> {
+    create_job_for_sender(pool, input, None).await
+}
+
+pub async fn create_job_for_sender(
+    pool: &SqlitePool,
+    input: CreateJobInput,
+    creator: Option<&str>,
+) -> Result<StoredJob, AgentError> {
     let now = chrono::Utc::now();
     let id = uuid::Uuid::new_v4().to_string();
 
@@ -271,9 +279,9 @@ pub async fn create_job_full(
         INSERT INTO scheduled_jobs (
             id, owner_channel_id, owner_conversation_id, owner_thread_id, name, prompt, schedule_type, cron_expression, run_at,
             timezone, notify_on_completion, context_policy, creation_context_snapshot,
-            enabled, created_at, updated_at, next_run_at
+            enabled, created_at, updated_at, next_run_at, creator_id
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?15, ?16)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?15, ?16, ?17)
         "#,
     )
     .bind(&id)
@@ -291,7 +299,7 @@ pub async fn create_job_full(
     .bind(&input.creation_context_snapshot)
     .bind(now.to_rfc3339())
     .bind(now.to_rfc3339())
-    .bind(input.next_run_at.map(|t| t.to_rfc3339()))
+    .bind(input.next_run_at.map(|t| t.to_rfc3339())).bind(creator)
     .execute(pool)
     .await
     .map_err(|e| AgentError::Storage(format!("Failed to create job: {e}")))?;

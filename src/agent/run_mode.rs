@@ -18,6 +18,8 @@ pub enum AgentRunMode {
     /// A scheduled job fired.
     ScheduledJob {
         job_id: JobId,
+        #[serde(default)]
+        creator: Option<SenderIdentity>,
         /// Default conversation to send notification to if job completes.
         default_address: ConversationAddress,
         /// Whether to send the final result if the model didn't already notify.
@@ -43,6 +45,7 @@ impl AgentRunMode {
     pub fn sender(&self) -> Option<&SenderIdentity> {
         match self {
             AgentRunMode::InteractiveReply { sender, .. } => Some(sender),
+            AgentRunMode::ScheduledJob { creator, .. } => creator.as_ref(),
             _ => None,
         }
     }

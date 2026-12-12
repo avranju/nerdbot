@@ -191,7 +191,7 @@ impl Tool for ScheduleJob {
             None
         };
 
-        let job = crate::storage::jobs::create_job_full(
+        let job = crate::storage::jobs::create_job_for_sender(
             &pool,
             crate::storage::jobs::CreateJobInput {
                 owner_address: address,
@@ -206,6 +206,7 @@ impl Tool for ScheduleJob {
                 creation_context_snapshot,
                 next_run_at,
             },
+            ctx.run_mode.sender().map(|s| s.sender_id.as_str()),
         )
         .await?;
 
