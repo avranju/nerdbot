@@ -112,20 +112,16 @@ impl WebSearchBackend for ExaSearchBackend {
         }
 
         if !status.is_success() {
-            let body_text = resp.text().await.unwrap_or_else(|_| "no body".to_string());
-            return Err(WebSearchError::Backend(format!(
-                "API error {status}: {body_text}"
-            )));
+            return Err(WebSearchError::Backend(format!("API error {status}")));
         }
-
-        let api_resp: ExaSearchResponse = resp
-            .json()
+        let api_resp: ExaSearchResponse = super::read_json(resp)
             .await
-            .map_err(|e| WebSearchError::Backend(format!("Failed to parse response: {e}")))?;
+            .map_err(WebSearchError::Backend)?;
 
         let results: Vec<SearchResult> = api_resp
             .results
             .into_iter()
+            .take(self.max_results.min(100))
             .enumerate()
             .map(|(i, r)| {
                 // Prefer highlights as snippet, fall back to text, then empty
@@ -138,9 +134,9 @@ impl WebSearchBackend for ExaSearchBackend {
                 };
 
                 SearchResult {
-                    title: r.title,
-                    url: r.url,
-                    snippet,
+                    title: r.title.chars().take(512).collect(),
+                    url: r.url.chars().take(4096).collect(),
+                    snippet: snippet.chars().take(500).collect(),
                     rank: Some(i + 1),
                 }
             })

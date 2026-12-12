@@ -204,16 +204,10 @@ impl ExaFetcher {
         }
 
         if !status.is_success() {
-            let body_text = resp.text().await.unwrap_or_else(|_| "no body".to_string());
-            return Err(WebFetchError::Http(format!(
-                "API error {status}: {body_text}"
-            )));
+            return Err(WebFetchError::Http(format!("API error {status}")));
         }
-
-        let api_resp: ExaContentsResponse = resp
-            .json()
-            .await
-            .map_err(|e| WebFetchError::Http(format!("Failed to parse response: {e}")))?;
+        let api_resp: ExaContentsResponse =
+            super::read_json(resp).await.map_err(WebFetchError::Http)?;
 
         let result = api_resp
             .results
@@ -221,12 +215,16 @@ impl ExaFetcher {
             .next()
             .ok_or_else(|| WebFetchError::Http("No results returned".into()))?;
 
-        let text = result.text.unwrap_or_default();
-        let truncated = text.len() > self.max_text_chars;
+        let mut text = result.text.unwrap_or_default();
+        let end = text.char_indices().nth(self.max_text_chars).map(|(i, _)| i);
+        let truncated = end.is_some();
+        if let Some(i) = end {
+            text.truncate(i)
+        }
 
         Ok(FetchedPage {
             final_url: url_str,
-            title: result.title,
+            title: result.title.map(|s| s.chars().take(512).collect()),
             text,
             truncated,
         })
