@@ -123,6 +123,7 @@ pub struct ShellExecute {
 async fn bounded_output(
     cmd: &mut tokio::process::Command,
     limit: usize,
+    direct: bool,
 ) -> std::io::Result<std::process::Output> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     async fn drain(
@@ -147,11 +148,29 @@ async fn bounded_output(
         }
     }
     let remaining = AtomicUsize::new(limit + 1);
+    if direct {
+        cmd.process_group(0);
+    }
     let mut child = cmd.stdin(std::process::Stdio::null()).spawn()?;
+    struct Group(rustix::process::Pid);
+    impl Drop for Group {
+        fn drop(&mut self) {
+            let _ = rustix::process::kill_process_group(self.0, rustix::process::Signal::KILL);
+        }
+    }
+    let group =
+        direct.then(|| Group(rustix::process::Pid::from_raw(child.id().unwrap() as i32).unwrap()));
     let out = child.stdout.take().unwrap();
     let err = child.stderr.take().unwrap();
+    // Also kill background work on normal shell exit, before waiting for pipe EOF.
+    // On cancellation the group guard runs and Tokio reaps the child (kill_on_drop).
+    let wait = async move {
+        let status = child.wait().await;
+        drop(group);
+        status
+    };
     let (stdout, stderr, status) =
-        tokio::try_join!(drain(out, &remaining), drain(err, &remaining), child.wait())?;
+        tokio::try_join!(drain(out, &remaining), drain(err, &remaining), wait)?;
     Ok(std::process::Output {
         stdout,
         stderr,
@@ -366,7 +385,7 @@ impl ShellExecute {
         // Execute with timeout
         let output = tokio::time::timeout(
             Duration::from_secs(timeout_secs),
-            bounded_output(&mut cmd, max_output_bytes),
+            bounded_output(&mut cmd, max_output_bytes, false),
         )
         .await;
 
@@ -445,7 +464,7 @@ impl ShellExecute {
         // Execute with timeout
         let output = tokio::time::timeout(
             Duration::from_secs(timeout_secs),
-            bounded_output(&mut cmd, max_output_bytes),
+            bounded_output(&mut cmd, max_output_bytes, false),
         )
         .await;
 
@@ -602,7 +621,7 @@ impl Tool for ShellExecute {
 
                 let output = tokio::time::timeout(
                     Duration::from_secs(timeout_secs),
-                    bounded_output(&mut cmd, max_output_bytes),
+                    bounded_output(&mut cmd, max_output_bytes, true),
                 )
                 .await;
 
