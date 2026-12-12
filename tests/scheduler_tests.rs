@@ -606,6 +606,7 @@ async fn test_run_scheduled_job_execution() {
         llm_model: String::new(),
         llm_temperature: 0.0,
         llm_max_output_tokens: 0,
+        budget: Default::default(),
     };
 
     // Create Telegram Bot pointing to mock server

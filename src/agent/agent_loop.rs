@@ -6,7 +6,7 @@
 //! - An unrecoverable error occurs
 
 use genai::chat::{ChatMessage, ChatRequest, MessageContent, ToolResponse};
-use tracing::{debug, error, info, instrument, warn};
+use tracing::{debug, error, info, instrument};
 
 use crate::agent::outcome::{AgentOutcome, AgentResult, RunMetadata, RunTokenUsage};
 use crate::agent::run_mode::AgentRunMode;
@@ -14,6 +14,30 @@ use crate::error::AgentError;
 use crate::llm::LlmExecutor;
 use crate::tools::registry::ToolRegistry;
 use crate::tools::traits::ToolContext;
+
+#[derive(serde::Serialize)]
+struct ToolPayload<'a> {
+    tool_name: &'a str,
+    success: bool,
+    summary: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<&'a serde_json::Value>,
+    sent: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
+}
+
+// Serialize directly into bounded storage without cloning the tool's JSON.
+fn bounded_payload(payload: &ToolPayload<'_>, limit: usize) -> String {
+    let mut buf = vec![0; limit];
+    let mut cursor = std::io::Cursor::new(buf.as_mut_slice());
+    if serde_json::to_writer(&mut cursor, payload).is_err() {
+        return r#"{"omitted":"tool result exceeded budget"}"#.into();
+    }
+    let len = cursor.position() as usize;
+    buf.truncate(len);
+    String::from_utf8(buf).expect("JSON is UTF-8")
+}
 
 /// Configuration for the agent loop.
 #[derive(Debug, Clone)]
@@ -26,6 +50,7 @@ pub struct AgentLoopConfig {
     pub llm_temperature: f32,
     /// LLM max output tokens to use for requests.
     pub llm_max_output_tokens: u32,
+    pub budget: crate::context::budget::ContextBudget,
 }
 
 impl Default for AgentLoopConfig {
@@ -35,6 +60,7 @@ impl Default for AgentLoopConfig {
             llm_model: String::new(),
             llm_temperature: 0.0,
             llm_max_output_tokens: 0,
+            budget: Default::default(),
         }
     }
 }
@@ -58,8 +84,7 @@ pub async fn run_agent(
     let registry = registry.snapshot();
     let mut working_messages = crate::context::history::normalize_history(&ctx.messages);
 
-    // ContextManager may have already included a summary as a system message;
-    // personality is prepended before that.
+    // Only the operator personality has system authority.
     if !ctx.personality.is_empty() {
         working_messages.insert(
             0,
@@ -67,6 +92,28 @@ pub async fn run_agent(
         );
     }
 
+    let specs = registry.specs();
+    let spec_tokens = if specs.is_empty() {
+        0
+    } else {
+        serde_json::to_vec(&specs)
+            .map_err(|_| AgentError::Context("invalid tool specs".into()))?
+            .len()
+            .div_ceil(4)
+    };
+    let cost = |messages: &[ChatMessage]| {
+        spec_tokens
+            + messages
+                .iter()
+                .map(crate::context::manager::estimate_tokens_for_message)
+                .sum::<usize>()
+    };
+    let limit = config
+        .budget
+        .context_window_tokens
+        .saturating_sub(config.budget.reserved_output_tokens);
+    let mut remaining_results = config.budget.reserved_tool_loop_tokens.saturating_mul(4);
+    let too_large = || AgentError::Context("tool exchange exceeds model input budget".into());
     let mut total_input_tokens: usize = 0;
     let mut total_output_tokens: usize = 0;
     let mut sent_user_message = false;
@@ -82,10 +129,13 @@ pub async fn run_agent(
         let iterations = step + 1;
 
         // Build the ChatRequest for this iteration
+        if cost(&working_messages) > limit {
+            return Err(too_large());
+        }
         let mut request = ChatRequest::new(working_messages.clone());
 
         if !registry.is_empty() {
-            request = request.with_tools(registry.specs());
+            request = request.with_tools(specs.clone());
         }
 
         // Build chat options
@@ -185,10 +235,31 @@ pub async fn run_agent(
             scheduler_notifier: ctx.scheduler_notifier.clone(),
         };
 
+        // Preflight the whole batch, including space for a matching omission
+        // marker for every result, before performing any external effects.
+        let assistant_message = ChatMessage::assistant(response.content)
+            .with_reasoning_content(response.reasoning_content);
+        let overhead = tool_calls
+            .iter()
+            .map(|c| c.call_id.len() + c.fn_name.len() + 64)
+            .sum::<usize>();
+        let available = limit
+            .saturating_sub(
+                cost(&working_messages)
+                    + crate::context::manager::estimate_tokens_for_message(&assistant_message),
+            )
+            .saturating_mul(4);
+        let mut batch = available
+            .min(remaining_results)
+            .min(32768)
+            .checked_sub(overhead)
+            .ok_or_else(too_large)?;
+        remaining_results -= overhead;
         let mut tool_responses = Vec::new();
-
         for tool_call in &tool_calls {
-            match registry.execute(tool_call, tool_ctx.clone()).await {
+            let output = registry.execute(tool_call, tool_ctx.clone()).await;
+            let error;
+            let payload = match &output {
                 Ok(output) => {
                     if tool_call.fn_name == "send_user_message"
                         && output.data.get("sent").and_then(|v| v.as_bool()) == Some(true)
@@ -196,49 +267,33 @@ pub async fn run_agent(
                         sent_user_message = true;
                     }
 
-                    debug!(
-                        tool = tool_call.fn_name,
-                        tool_id = tool_call.call_id,
-                        success = output.success,
-                        summary = output.summary,
-                        "tool call completed"
-                    );
-                    // Serialize the tool output as a JSON string for the ToolResponse
-                    let content = serde_json::to_string(&serde_json::json!({
-                        "tool_name": tool_call.fn_name,
-                        "success": output.success,
-                        "summary": output.summary,
-                        "data": output.data,
-                        "sent": output.data.get("sent").and_then(|v| v.as_bool()),
-                    }))
-                    .unwrap_or_else(|_| "{\"error\":\"failed to serialize output\"}".to_string());
-
-                    tool_responses.push(ToolResponse::from_tool_call(tool_call, content));
+                    ToolPayload {
+                        tool_name: &tool_call.fn_name,
+                        success: output.success,
+                        summary: &output.summary,
+                        data: Some(&output.data),
+                        sent: output.data.get("sent").and_then(|v| v.as_bool()),
+                        error: None,
+                    }
                 }
                 Err(e) => {
-                    warn!(
-                        tool = tool_call.fn_name,
-                        tool_id = tool_call.call_id,
-                        error = %e,
-                        "tool call failed"
-                    );
-                    let content = serde_json::to_string(&serde_json::json!({
-                        "tool_name": tool_call.fn_name,
-                        "success": false,
-                        "summary": e.to_string(),
-                        "error": e.to_string(),
-                    }))
-                    .unwrap_or_else(|_| format!("{{\"error\":\"{e}\"}}"));
-
-                    tool_responses.push(ToolResponse::from_tool_call(tool_call, content));
+                    error = e.to_string();
+                    ToolPayload {
+                        tool_name: &tool_call.fn_name,
+                        success: false,
+                        summary: &error,
+                        data: None,
+                        sent: None,
+                        error: Some(&error),
+                    }
                 }
-            }
+            };
+            let content = bounded_payload(&payload, batch.min(16384));
+            let used = content.len().saturating_sub(64);
+            batch -= used;
+            remaining_results -= used;
+            tool_responses.push(ToolResponse::from_tool_call(tool_call, content));
         }
-
-        // Replay the complete assistant content, including text, signatures,
-        // custom parts and separately returned reasoning required by genai.
-        let assistant_message = ChatMessage::assistant(response.content)
-            .with_reasoning_content(response.reasoning_content);
         let tool_calls_count = tool_calls.len();
         let results_count = tool_responses.len();
         let tool_message = ChatMessage::from(tool_responses);
@@ -248,6 +303,9 @@ pub async fn run_agent(
         // Apply the same validation to unexpected malformed batches or reused
         // provider IDs before persistence and before the next LLM request.
         working_messages = crate::context::history::normalize_history(&working_messages);
+        if cost(&working_messages) > limit {
+            return Err(too_large());
+        }
         if !ctx.session_id.is_empty()
             && let Some(ref pool) = ctx.pool
         {

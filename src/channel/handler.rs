@@ -73,6 +73,7 @@ impl ChannelMessageHandler {
             llm_model: input.config.llm.model.clone(),
             llm_temperature: input.config.llm.temperature,
             llm_max_output_tokens: input.config.llm.max_output_tokens,
+            budget: ContextBudget::from_llm_and_context(&input.config.llm, &input.config.context),
         };
         let budget = ContextBudget::from_llm_and_context(&input.config.llm, &input.config.context);
         let context_manager =

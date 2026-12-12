@@ -228,7 +228,7 @@ impl SchedulerService {
                                     max_tool_iterations: config_clone.agent.max_tool_iterations,
                                     llm_model: config_clone.llm.model.clone(),
                                     llm_temperature: config_clone.llm.temperature,
-                                    llm_max_output_tokens: config_clone.llm.max_output_tokens,
+                                    llm_max_output_tokens: config_clone.llm.max_output_tokens,budget:crate::context::budget::ContextBudget::from_llm_and_context(&config_clone.llm,&config_clone.context),
                                 };
 
                                 let personality = personality_clone
