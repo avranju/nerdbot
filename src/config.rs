@@ -383,6 +383,8 @@ pub const SHELL_NETWORK_ACCESS_HOST: &str = "host";
 /// Shell execution configuration.
 #[derive(Debug, Deserialize, Clone)]
 pub struct ShellConfig {
+    #[serde(default)]
+    pub enabled: bool,
     /// Allowed commands (empty means allow all). Commands not in this list are blocked.
     #[serde(default = "default_shell_allowed_commands")]
     pub allowed_commands: Vec<String>,
@@ -486,6 +488,7 @@ impl Default for ExaConfig {
 impl Default for ShellConfig {
     fn default() -> Self {
         Self {
+            enabled: false,
             allowed_commands: default_shell_allowed_commands(),
             denied_commands: default_shell_denied_commands(),
             max_output_bytes: default_shell_max_output_bytes(),
@@ -591,7 +594,7 @@ fn default_shell_timeout_secs() -> u64 {
     30
 }
 fn default_shell_sandbox_mode() -> String {
-    SANDBOX_MODE_NONE.into()
+    SANDBOX_MODE_BWRAP.into()
 }
 fn default_shell_network_access() -> String {
     SHELL_NETWORK_ACCESS_DISABLED.into()
@@ -659,6 +662,34 @@ impl AppConfig {
     /// Validate cross-field configuration constraints after TOML defaults are applied.
     pub fn validate(&self) -> Result<(), AgentError> {
         let telegram = &self.channels.telegram;
+        if self.shell.enabled {
+            for (enabled, senders) in [
+                (telegram.enabled, &telegram.allowed_senders),
+                (
+                    self.channels.zulip.enabled,
+                    &self.channels.zulip.allowed_senders,
+                ),
+            ] {
+                if enabled && (senders.is_empty() || senders.iter().any(|s| s.trim().is_empty())) {
+                    return Err(AgentError::Config(
+                        "shell.enabled requires allowed_senders on every enabled channel".into(),
+                    ));
+                }
+            }
+            match self.shell.sandbox_mode.as_str() {
+                SANDBOX_MODE_NONE => (),
+                SANDBOX_MODE_BWRAP | SANDBOX_MODE_BWRAP_STRICT
+                    if crate::tools::shell::bwrap_available() =>
+                {
+                    ()
+                }
+                _ => {
+                    return Err(AgentError::Config(
+                        "invalid or unavailable shell sandbox".into(),
+                    ));
+                }
+            }
+        }
         let telegram_webhook_enabled =
             telegram.enabled && telegram.ingress == TelegramIngress::Webhook;
 

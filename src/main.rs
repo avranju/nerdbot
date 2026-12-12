@@ -303,14 +303,16 @@ async fn build_tool_registry(
     registry.register(WebSearch::new(exa_api_key.clone(), config.exa.max_results))?;
     registry.register(WebFetch::new(exa_api_key, config.exa.max_text_chars))?;
 
-    registry.register(ShellExecute::new(ShellConfig {
-        allowed_commands: config.shell.allowed_commands.clone(),
-        denied_commands: config.shell.denied_commands.clone(),
-        max_output_bytes: config.shell.max_output_bytes,
-        timeout_secs: config.shell.timeout_secs,
-        sandbox_mode: config.shell.sandbox_mode.clone(),
-        network_access: config.shell.network_access.clone(),
-    }))?;
+    if config.shell.enabled {
+        registry.register(ShellExecute::new(ShellConfig {
+            allowed_commands: config.shell.allowed_commands.clone(),
+            denied_commands: config.shell.denied_commands.clone(),
+            max_output_bytes: config.shell.max_output_bytes,
+            timeout_secs: config.shell.timeout_secs,
+            sandbox_mode: config.shell.sandbox_mode.clone(),
+            network_access: config.shell.network_access.clone(),
+        }))?;
+    }
 
     let mcp = McpManager::initialize(config, &registry).await?;
     Ok((Arc::new(registry), Arc::new(mcp)))

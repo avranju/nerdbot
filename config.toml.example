@@ -131,6 +131,8 @@ run_overdue_one_shots_on_startup = false
 
 # ── Shell Execution ───────────────────────────────────────────────
 [shell]
+# Requires allowed_senders on EVERY enabled channel. Use only with trusted users.
+enabled = false
 # Allowed commands (empty = allow all). Commands not listed are blocked.
 allowed_commands = []
 # Always-denied commands.
@@ -139,7 +141,7 @@ max_output_bytes = 1048576
 timeout_secs = 30
 # Sandbox isolation mode: "none", "bwrap", or "bwrap-strict".
 #
-# - "none" (default): Direct execution. No namespace isolation; commands run as
+# - "none": Direct execution. No namespace isolation; commands run as
 #   the nerdbot user with full host access. The allowlist/denylist checks only
 #   inspect the first command word and are not a security boundary against shell
 #   features, scripts, or interpreter subcommands.
@@ -166,7 +168,7 @@ timeout_secs = 30
 # via AppArmor. Workaround: set
 #   kernel.apparmor_restrict_unprivileged_userns=0
 # via sysctl or GRUB.
-sandbox_mode = "none"
+sandbox_mode = "bwrap"
 
 # Bubblewrap network access policy: "disabled" or "host".
 #

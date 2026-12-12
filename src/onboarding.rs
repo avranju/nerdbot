@@ -255,24 +255,26 @@ pub fn run(config_path: &Path) -> Result<(), Box<dyn Error>> {
             .required(false)
             .interact()?;
 
-    let sandbox_mode = select("Shell sandbox mode")
-        .item(
-            SANDBOX_MODE_NONE,
-            "none",
-            "direct execution without isolation",
-        )
-        .item(
-            SANDBOX_MODE_BWRAP,
-            "bwrap",
-            "Bubblewrap namespace isolation",
-        )
-        .item(
-            SANDBOX_MODE_BWRAP_STRICT,
-            "bwrap-strict",
-            "reserved for future resource limits",
-        )
-        .initial_value(&defaults.shell.sandbox_mode)
-        .interact()?;
+    let sandbox_mode = select(
+        "Shell sandbox mode (shell disabled by default; enable manually after restricting senders)",
+    )
+    .item(
+        SANDBOX_MODE_NONE,
+        "none",
+        "direct execution without isolation",
+    )
+    .item(
+        SANDBOX_MODE_BWRAP,
+        "bwrap",
+        "Bubblewrap namespace isolation",
+    )
+    .item(
+        SANDBOX_MODE_BWRAP_STRICT,
+        "bwrap-strict",
+        "reserved for future resource limits",
+    )
+    .initial_value(&defaults.shell.sandbox_mode)
+    .interact()?;
     let shell_network_access = select("Shell sandbox network access")
         .item(
             SHELL_NETWORK_ACCESS_DISABLED,
