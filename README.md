@@ -4,11 +4,13 @@ A minimal, self-hosted AI agent runtime written in Rust.
 
 NerdBot communicates with users through pluggable **communication channels**. Both **Telegram** and **Zulip** are supported channel adapters, each offering long-polling and webhook ingress modes. NerdBot uses an **iterative tool-calling loop** driven by multiple LLM providers (OpenAI, Anthropic, Gemini, OpenRouter, and any OpenAI-compatible endpoint), and persists all conversation state and scheduled jobs in **SQLite**.
 
+**Upgrading an existing installation?** Read the [security migration and verification report](SECURITY-REMEDIATION.md) before starting the new binary. The changes include database migrations, opt-in shell access and numeric Zulip stream IDs.
+
 ## Features
 
 - **Communication channels** — pluggable adapters for Telegram and Zulip, each supporting long-polling and webhook ingress with channel-qualified access control
 - **Iterative tool loop** — the harness owns orchestration; the LLM proposes tool calls, Rust validates and executes them, and the loop continues until completion
-- **Built-in tools** — todo management, scheduling, user messaging, file I/O (sandboxed), web search (Exa), web fetch (with SSRF protection), shell execution (sandboxed)
+- **Built-in tools** — todo management, scheduling, user messaging, file I/O (sandboxed), web search (Exa), web fetch (with SSRF protection), optional shell execution (off by default)
 - **Runtime MCP extensions** — discover trusted tools from configured Streamable HTTP MCP servers at startup
 - **Multiple LLM providers** — OpenAI, Anthropic, Gemini, OpenRouter, and arbitrary OpenAI-compatible endpoints via the `genai` crate
 - **Scheduled & recurring jobs** — one-shot and cron-based tasks with configurable context policies
@@ -153,7 +155,7 @@ cargo run -- --diagnostics-socket "$XDG_RUNTIME_DIR/nerdbot/nerdbot.sock" diagno
 
 #### Docker Diagnostics Mount
 
-When running NerdBot inside a Docker container with diagnostics enabled, you must bind-mount a writable directory from the host to house the Unix socket file. Because NerdBot runs as a non-root user (`nerdbot`, UID `1000` / GID `1000`), the directory mounted from the host must be writable by UID `1000`.
+When running NerdBot inside a Docker container with diagnostics enabled, you must bind-mount a writable directory from the host to house the Unix socket file. Because NerdBot runs as a non-root user (`nerdbot`, UID `1000` / GID `1000`), the directory mounted from the host must be owned by UID `1000`, mode `0700`.
 
 Update your `docker-compose.yml` to specify a socket path inside a mounted directory:
 
@@ -217,6 +219,12 @@ url = "http://127.0.0.1:8090/mcp"
 bearer_token_env = "MAILINDEX_API_TOKEN"
 ```
 
+## Service endpoints
+
+Use final HTTPS URLs for Zulip, MCP and custom model endpoints. Only local
+development on a loopback IP or `localhost` may use HTTP; don't embed credentials
+in URLs. The model client does not follow redirects.
+
 ## Shell isolation and AppArmor
 
 Keep shell disabled unless every allowed sender is trusted. Both Bubblewrap modes
@@ -265,7 +273,7 @@ Run `cargo run -- onboard` for an interactive setup flow, or copy `config.toml.e
 | | `poll_interval_secs` | Seconds to sleep after an empty Zulip events response in poll mode (default: `2`) |
 | | `presence_enabled` | Experimental active presence heartbeat. Current Zulip servers reject presence updates from bot accounts, so this defaults to `false` |
 | | `presence_ping_interval_secs` | Seconds between Zulip active presence heartbeats when explicitly enabled (default: `60`) |
-| | `allowed_conversations` | List of `ConversationAddressPattern` objects with `channel_id`, `conversation_id` (stream name), and optional `thread_id` (topic name). Empty = all streams (default: `[]`) |
+| | `allowed_conversations` | List of `ConversationAddressPattern` objects with `channel_id`, `conversation_id` (`stream:<numeric ID>` for streams), and optional `thread_id` (topic name). Empty = all streams (default: `[]`) |
 | | `allowed_senders` | List of Zulip sender email addresses (empty = all) |
 | | `max_attachment_bytes` | Maximum download size for Zulip attachments in bytes (default: `5242880`, 5 MB) |
 | | `max_text_document_chars` | Max characters when extracting text from text documents (default: `32768`, 32 KB) |
@@ -290,7 +298,7 @@ Run `cargo run -- onboard` for an interactive setup flow, or copy `config.toml.e
 | `[llm]` | `context_window_tokens` | Total context window size in tokens (default: `128000`) |
 | `[scheduler]` | `run_overdue_one_shots_on_startup` | Run missed one-shot jobs on startup (default: `false`) |
 | `[shell]` | `enabled` | Off by default. Requires explicit sender allowlists for every enabled channel. |
-|  | `allowed_commands` | Allowlist for shell execution (empty = allow all) |
+| | `allowed_commands` | Allowlist for shell execution (empty = allow all) |
 | | `denied_commands` | Always-blocked commands |
 | | `max_output_bytes` | Max shell output size (default: `1048576`) |
 | | `timeout_secs` | Shell command timeout (default: `30`) |
@@ -319,7 +327,7 @@ Commands work identically across both Telegram and Zulip. In Zulip streams, pref
 
 NerdBot supports Zulip as a full-featured communication channel alongside Telegram. Zulip messages are mapped to NerdBot's generic conversation model:
 
-- **Stream messages** — `conversation_id` = stream name, `thread_id` = topic name
+- **Stream messages** — `conversation_id` = `stream:<numeric ID>`, `thread_id` = topic name
 - **Private messages** — `conversation_id` = sorted comma-separated participant email addresses
 
 ### Zulip Setup

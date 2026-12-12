@@ -149,6 +149,17 @@ personality.md.example — Example personality/system prompt
 README.md          — Project documentation
 ```
 
+### Security baseline (Gitea nerd #1–36)
+
+See [SECURITY-REMEDIATION.md](SECURITY-REMEDIATION.md) for deployment requirements, intentional behavior changes, limits, verification and residual risks. This supersedes earlier design proposals.
+
+- Shell registration in main.rs requires explicit `shell.enabled` and sender allowlists on all enabled channels; the configuration default is off with bwrap selected. Both bwrap modes start empty and bind runtime trees and the workspace only. All modes drain bounded output; direct execution owns a process group. File tools use blocking workers and no-follow, handle-relative operations, with the stricter workspace/files limits.
+- Migrations 3–6 add creator IDs, quarantine legacy name-based streams as `zulip-legacy`, index message cursors and persist at-most-once webhook claims. Keep database and sidecars owner-only. Never automatically map legacy Zulip history by name. Stream addresses use `stream:<id>` plus topic, and ZulipRecipient sends the numeric ID. SendUserMessage never crosses channels.
+- Telegram schedules at most eight handlers (one per chat, 32 waiting); the scheduler tracks four tasks with no overlap per owner address. Schedule scans load JobHeader metadata, reauthorize creators and owners before loading private context, disable unauthorized due jobs, and finish_run only updates the matching claim status. Claims survive restart. Webhook delivery claims precede side effects, not HTTP acknowledgement; no replay on interrupted dispatch.
+- The LLM client disables redirects, sanitizes errors, has a shutdown watch and enforces `llm.timeout_secs` (120 seconds including retries). Remote service endpoints require HTTPS except local loopback development. Context summaries are untrusted user-role history. History readers page by (created_at, rowid), pressure uses SQL aggregates and the agent loop checks specs, exchange and cumulative budgets.
+- Shared bounded HEIC conversion uses the validated libheif handle on two blocking workers. Zulip checks paths before auth, bounds per-message downloads and caches typing IDs only after authorization. Exa and MCP have local response limits. Diagnostics requires a private socket directory, same effective UID peers, and escapes human display fields. Docker runs as 1000:1000.
+- Security coverage: tests/security_regressions.rs (tests/fixtures/blue.heic is a synthetic solid-color image), history_tests, diagnostics_tests, mcp_integration, zulip_tests and unit tests. Run the opt-in Bubblewrap test explicitly on a namespace-capable host.
+
 ### Runtime Flows
 
 **Telegram message with attachments (rich ingress):**
@@ -221,7 +232,7 @@ README.md          — Project documentation
 
 **Scheduled job:**
 1. SchedulerService background loop detects due job
-2. Derives the job's channel-aware access policy from `job.owner_address().channel_id` via `config.channels.access_policy_for()`. A Telegram-owned job gets Telegram's policy; a Zulip-owned job gets Zulip's policy (currently empty/allow-all since only Telegram has configured allowlists).
+2. Derives current authorization from the enabled owner channel, conversation and persisted creator. Legacy jobs lacking a creator are denied when sender restrictions apply.
 3. Runs job via scheduler::runner (builds AgentContext with ScheduledJob mode and derived access policy)
 4. Agent loop executes with cached `Personality` contents, configured timezone runtime context, and the job prompt enriched once with current date/time as trailing user-message text. The same enriched prompt is persisted and sent to the model; model may use web_search, send_user_message, etc.
 5. Job status updated to Success/Failed
@@ -271,25 +282,25 @@ ToolRegistry registration is fallible and collision-safe. Built-ins use the `bui
 - `read_file` / `write_file` / `append_file` / `list_directory` — File I/O (sandboxed)
 - `web_search` — Exa-powered web search
 - `web_fetch` — Fetch URL content with SSRF protection. Accepts optional `max_age_hours`; omit it for Exa's default cached contents behavior or set `0` to disable Exa's cache for fresh upstream content.
-- `shell_execute` — Sandboxed command execution with optional Bubblewrap namespace isolation (filesystem, PID, network, IPC, UTS). Configurable via `sandbox_mode`: `none` (direct exec), `bwrap` (namespace isolation), `bwrap-strict` (reserved for future resource limits), plus `network_access`: `disabled` (default, passes `--unshare-net`) or `host` (omits `--unshare-net` so bwrap shares host networking).
+- `shell_execute` — Optional command execution (off by default) with Bubblewrap namespace isolation (filesystem, PID, network, IPC, UTS). Configurable via `sandbox_mode`: `none` (direct exec), `bwrap` (namespace isolation), `bwrap-strict` (reserved for future resource limits), plus `network_access`: `disabled` (default, passes `--unshare-net`) or `host` (omits `--unshare-net` so bwrap shares host networking).
 
 ### Key Config Sections (TOML)
 - `[agent]` — name, personality_file, max_tool_iterations, default_timezone
 - `[webhook]` — host/port for the shared local webhook server used by Telegram and/or Zulip webhook ingress (default `127.0.0.1:24682`)
 - `[channels.telegram]` — enabled, ingress (`"poll"` default or `"webhook"`), bot_token_env, poll_interval_secs (default 5; sleep after empty `getUpdates` in poll mode), HTTPS web_hook_url (required for webhook), allowed_conversations, allowed_senders, max_attachment_bytes (default 5 MB), max_text_document_chars (default 32 KB)
-- `[channels.zulip]` — enabled, ingress (`"poll"` default or `"webhook"`), bot_email_env (default `ZULIP_BOT_EMAIL`), api_key_env (default `ZULIP_BOT_API_KEY`), site_url (required), web_hook_token_env (default `ZULIP_WEBHOOK_TOKEN`), web_hook_url (required for webhook; public HTTPS Zulip webhook URL), poll_interval_secs (default 2), presence_enabled (default false because Zulip rejects bot-account presence requests), presence_ping_interval_secs (default 60; must be >0 when presence is enabled), allowed_conversations (ConversationAddressPattern with stream names and optional topics), allowed_senders (email addresses), max_attachment_bytes (default 5 MB), max_text_document_chars (default 32 KB)
+- `[channels.zulip]` — enabled, ingress (`"poll"` default or `"webhook"`), bot_email_env (default `ZULIP_BOT_EMAIL`), api_key_env (default `ZULIP_BOT_API_KEY`), site_url (required), web_hook_token_env (default `ZULIP_WEBHOOK_TOKEN`), web_hook_url (required for webhook; public HTTPS Zulip webhook URL), poll_interval_secs (default 2), presence_enabled (default false because Zulip rejects bot-account presence requests), presence_ping_interval_secs (default 60; must be >0 when presence is enabled), allowed_conversations (ConversationAddressPattern with numeric stream IDs and optional topics), allowed_senders (email addresses), max_attachment_bytes (default 5 MB), max_text_document_chars (default 32 KB)
 - `[storage]` — sqlite_path
 - `[workspace]` — root, max_read_bytes, max_write_bytes
 - `[files]` — max_read_bytes, max_write_bytes
 - `[llm]` — model, endpoint (override), api_key_env (override), temperature, max_output_tokens, context_window_tokens, max_retries (default 4), retry_interval_secs (default 10)
 - `[context]` — soft/hard thresholds, recent_turns_to_preserve, reserved_tool_loop_tokens
 - `[scheduler]` — run_overdue_one_shots_on_startup
-- `[shell]` — allowed_commands, denied_commands, max_output_bytes, timeout_secs, sandbox_mode (`"none"` | `"bwrap"` | `"bwrap-strict"`), network_access (`"disabled"` | `"host"`)
+- `[shell]` — enabled (default false), allowed_commands, denied_commands, max_output_bytes, timeout_secs, sandbox_mode (`"none"` | `"bwrap"` | `"bwrap-strict"`), network_access (`"disabled"` | `"host"`)
 - `[exa]` — api_key_env, max_results, max_text_chars
 - `[mcp]` / `[[mcp.servers]]` — trusted Streamable HTTP runtime MCP providers, optional bearer-token environment variables, prefixes, include/exclude filters, and connect/call timeouts; v1 does not support stdio
 
 ### Dependency Baseline
-- `Cargo.toml` preserves the stable releases for the 32 unique normal/dev dependencies checked against crates.io on 2026-10-03 and adds `rmcp` 3.1 for runtime MCP extensions; `Cargo.lock` records the combined resolved versions.
+- Cargo.lock resolves rmcp 3.13, SQLx 0.9.1 with bundled SQLite 3.54.1, rustls 0.23.49, rustls-webpki 0.103.17 and Tokio 1.54.2. See the security report for remaining RustSec maintenance notices.
 - SQLx 0.9 uses separate `runtime-tokio` and `tls-rustls-ring` features. Its SQL-string safety checks require static queries or a query builder; `storage::messages::list_messages` binds its optional row limit instead of formatting SQL.
 - TOML 1.1 parses config documents with `toml::from_str`; onboarding uses this API when preserving an existing file because `Value::from_str` now parses standalone values.
 - The upgraded `libheif-rs` 3.0 keeps default features disabled with `v1_17` and `image`, preserving compatibility with the existing system libheif requirement and Docker images.
@@ -340,12 +351,12 @@ Standing instructions and behavior rules that **must** be followed by any AI age
 ## Channel Access Policy
 * NerdBot uses a channel-aware access policy system: `ChannelAccessPolicy` groups `allowed_conversations` (a list of `ConversationAddressPattern`) and `allowed_senders`.
 * `ConversationAddressPattern` includes `channel_id`, `conversation_id`, and `thread_id`. A pattern with `thread_id: None` matches any thread (wildcard); `Some(id)` requires exact thread match.
-* `AppConfig.channels.access_policy_for(channel_id)` derives the policy for a channel from its config. Supports `"telegram"` (maps `[channels.telegram].allowed_conversations` to channel-qualified patterns) and `"zulip"` (passes through `[channels.zulip].allowed_conversations` as-is, which are already ConversationAddressPattern structs with stream names and optional topic thread_ids).
+* `AppConfig.channels.access_policy_for(channel_id)` derives the policy for a channel from its config. Supports `"telegram"` (maps `[channels.telegram].allowed_conversations` to channel-qualified patterns) and `"zulip"` (passes through `[channels.zulip].allowed_conversations` as-is, which are already ConversationAddressPattern structs with numeric stream IDs and optional topic thread_ids).
 * The interactive handler (`ChannelMessageHandler`) derives the policy from the inbound message's `address.channel_id`.
 * The scheduler derives the policy from the job's `owner_address().channel_id` before running it.
 * `AgentContext` and `ToolContext` carry a single `access_policy: ChannelAccessPolicy` field (replacing the old flat `allowed_conversations: Vec<String>` / `allowed_senders: Vec<String>`).
 * `send_user_message` enforces the policy against the full `ConversationAddress` — same conversation ID on a different channel is rejected.
-* Telegram config shape is preserved: `allowed_conversations = ["123"]` becomes a channel-qualified pattern internally. Zulip uses full `ConversationAddressPattern` structs directly (e.g., `{ channel_id = "zulip", conversation_id = "general" }` for all topics in stream, or `{ channel_id = "zulip", conversation_id = "engineering", thread_id = "alerts" }` for a specific topic).
+* Telegram config shape is preserved: `allowed_conversations = ["123"]` becomes a channel-qualified pattern internally. Zulip uses full `ConversationAddressPattern` structs directly (e.g., `{ channel_id = "zulip", conversation_id = "stream:42" }` for all topics in stream, or `{ channel_id = "zulip", conversation_id = "stream:57", thread_id = "alerts" }` for a specific topic).
 
 ## Session Continuity
 * After completing a feature, fix, or any significant change, **update this AGENTS.md file** to reflect the new state of the codebase. Add or modify sections in "Project Overview" → "Source Layout" or "Runtime Flows" as needed so the next coding session can build context by scanning this file without exploring the codebase.
