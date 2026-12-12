@@ -19,6 +19,8 @@ enum Node {
 struct Parser {
     chars: Vec<char>,
     pos: usize,
+    depth: usize,
+    fuel: std::cell::Cell<usize>,
 }
 
 impl Parser {
@@ -26,11 +28,17 @@ impl Parser {
         Self {
             chars: input.chars().collect(),
             pos: 0,
+            depth: 0,
+            fuel: std::cell::Cell::new(65_536),
         }
     }
 
     fn eof(&self) -> bool {
-        self.pos >= self.chars.len()
+        !self.step() || self.pos >= self.chars.len()
+    }
+    fn step(&self) -> bool {
+        self.fuel.set(self.fuel.get().saturating_sub(1));
+        self.fuel.get() > 0
     }
 
     fn peek(&self) -> Option<char> {
@@ -155,7 +163,7 @@ impl Parser {
         let end = self.chars.len();
 
         let mut i = start;
-        while i < end {
+        while i < end && self.step() {
             if i + delim_chars.len() <= end {
                 let mut matches = true;
                 for (idx, &c) in delim_chars.iter().enumerate() {
@@ -203,6 +211,16 @@ impl Parser {
     }
 
     fn parse_nodes(&mut self, delimiters: &[&str]) -> Vec<Node> {
+        if self.depth >= 16 {
+            self.fuel.set(0);
+            return Vec::new();
+        }
+        self.depth += 1;
+        let result = self.parse_group(delimiters);
+        self.depth -= 1;
+        result
+    }
+    fn parse_group(&mut self, delimiters: &[&str]) -> Vec<Node> {
         let mut nodes = Vec::new();
         let mut current_text = String::new();
 
@@ -390,7 +408,10 @@ impl Parser {
                     let heading_text: String = heading_text_chars.into_iter().collect();
 
                     let mut heading_parser = Parser::new(&heading_text);
+                    heading_parser.depth = self.depth;
+                    heading_parser.fuel.set(self.fuel.get());
                     let heading_nodes = heading_parser.parse_nodes(&[]);
+                    self.fuel.set(heading_parser.fuel.get());
                     nodes.push(Node::Bold(heading_nodes));
                     continue;
                 }
@@ -487,8 +508,14 @@ impl Node {
 
 /// Convert a standard Markdown string to a Telegram-compatible MarkdownV2 string.
 pub fn parse_markdown_to_v2(input: &str) -> String {
+    if input.len() > 16384 {
+        return escape_text(input);
+    }
     let mut parser = Parser::new(input);
     let nodes = parser.parse_nodes(&[]);
+    if parser.fuel.get() == 0 {
+        return escape_text(input);
+    }
     nodes.iter().map(|n| n.format_to_v2()).collect()
 }
 
@@ -496,6 +523,12 @@ pub fn parse_markdown_to_v2(input: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn incomplete_nesting_falls_back() {
+        for text in ["[".repeat(4000), "# ".repeat(1500)] {
+            assert_eq!(parse_markdown_to_v2(&text), escape_text(&text));
+        }
+    }
     #[test]
     fn test_plain_text_escaping() {
         assert_eq!(parse_markdown_to_v2("hello. world!"), "hello\\. world\\!");
