@@ -1,7 +1,43 @@
 //! SQLite database connection, schema, and migration.
 
+use std::fs::{DirBuilder, OpenOptions, Permissions};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
-use std::str::FromStr;
+
+fn private_database(path: &std::path::Path) -> std::io::Result<()> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let opened = OpenOptions::new()
+            .write(true)
+            .create(suffix.is_empty())
+            .mode(0o600)
+            .custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+            )
+            .open(file);
+        match opened {
+            Ok(f) => {
+                let meta = f.metadata()?;
+                if !meta.is_file()
+                    || meta.nlink() != 1
+                    || meta.uid() != rustix::process::geteuid().as_raw()
+                {
+                    return Err(std::io::Error::other(
+                        "database must be an owned regular file",
+                    ));
+                }
+                f.set_permissions(Permissions::from_mode(0o600))?;
+            }
+            Err(e) if !suffix.is_empty() && e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
 
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -17,10 +53,14 @@ pub struct Database {
 impl Database {
     /// Create a new database handle and connect.
     pub async fn new(path: PathBuf) -> Result<Self, AgentError> {
-        let options = SqliteConnectOptions::from_str(&format!("sqlite://{}", path.display()))
-            .map_err(|e| AgentError::Storage(format!("Failed to parse connection options: {e}")))?
-            .create_if_missing(true)
-            .foreign_keys(true);
+        let options = if path == std::path::Path::new(":memory:") {
+            SqliteConnectOptions::new().in_memory(true)
+        } else {
+            private_database(&path)
+                .map_err(|e| AgentError::Storage(format!("Cannot secure SQLite files: {e}")))?;
+            SqliteConnectOptions::new().filename(&path)
+        }
+        .foreign_keys(true);
 
         let pool = SqlitePool::connect_with(options)
             .await

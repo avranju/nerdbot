@@ -27,7 +27,8 @@ Use this path for a quick local test that gets NerdBot running and replying in T
 
 ```bash
 # 3. Create local runtime folders
-mkdir -p workspace data
+mkdir -p workspace
+install -d -m 0700 data
 cp personality.md.example personality.md
 
 # 4. Generate config.toml through the guided onboarding flow
