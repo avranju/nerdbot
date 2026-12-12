@@ -208,26 +208,29 @@ impl ShellExecute {
                 workspace_root.to_string_lossy().as_ref(),
             ]);
 
-        // Bind the entire host root read-only as the base filesystem view.
-        // This ensures all paths (/bin, /lib, /usr, /etc, etc.) are
-        // accessible inside the sandbox. The workspace is then mounted
-        // as read-write on top of this base.
-        cmd.args(["--ro-bind", "/", "/"]);
-
-        // Read-write workspace
-        for path in &policy.writable_roots {
-            cmd.args([
-                "--bind",
-                path.to_string_lossy().as_ref(),
-                path.to_string_lossy().as_ref(),
-            ]);
+        // Start empty. Only executable/library trees, not /usr/local, homes or /etc.
+        for path in [
+            "/usr/bin",
+            "/usr/lib",
+            "/usr/lib64",
+            "/lib",
+            "/lib64",
+            "/bin",
+        ] {
+            if Path::new(path).is_dir() {
+                cmd.args(["--ro-bind", path, path]);
+            }
         }
-
-        // Virtual filesystems (tmpfs for temp dirs)
-        cmd.args(["--tmpfs", "/tmp"])
-            .args(["--tmpfs", "/var"])
-            .args(["--proc", "/proc"])
-            .args(["--dev", "/dev"]);
+        if self.config.network_access == SHELL_NETWORK_ACCESS_HOST {
+            cmd.args(["--ro-bind-try", "/etc/resolv.conf", "/etc/resolv.conf"]);
+        }
+        cmd.args([
+            "--tmpfs", "/tmp", "--dir", "/home", "--proc", "/proc", "--dev", "/dev",
+        ]);
+        // Bind last so workspaces below /tmp remain visible.
+        for path in &policy.writable_roots {
+            cmd.arg("--bind").arg(path).arg(path);
+        }
 
         // Strict mode — reserved for future resource limit flags
         // (bwrap --rlimit-nproc, --rlimit-as, --rlimit-core).
