@@ -302,7 +302,7 @@ impl ZulipBot {
         debug!("fetching Zulip bot user info");
 
         let res = self
-            .authenticate(self.client.get(&url))
+            .authenticate(self.client.get(&url))?
             .send()
             .await
             .map_err(|e| AgentError::Zulip(format!("HTTP error during get_me: {e}")))?;
@@ -340,8 +340,12 @@ impl ZulipBot {
     }
 
     /// Attach Basic authentication headers to a request builder.
-    fn authenticate(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        req.basic_auth(&self.bot_email, Some(&self.api_key))
+    fn authenticate(
+        &self,
+        req: reqwest::RequestBuilder,
+    ) -> Result<reqwest::RequestBuilder, AgentError> {
+        crate::config::secure_endpoint(&self.site_url)?;
+        Ok(req.basic_auth(&self.bot_email, Some(&self.api_key)))
     }
 
     /// Send a message via the Zulip API.
@@ -376,7 +380,7 @@ impl ZulipBot {
 
         let body = serde_urlencoded::to_string(&params).unwrap_or_default();
         let res = self
-            .authenticate(self.client.post(&url))
+            .authenticate(self.client.post(&url))?
             .header(
                 reqwest::header::CONTENT_TYPE,
                 "application/x-www-form-urlencoded",
@@ -444,7 +448,7 @@ impl ZulipBot {
 
         let body = serde_urlencoded::to_string(&params).unwrap_or_default();
         let res = self
-            .authenticate(self.client.post(&url))
+            .authenticate(self.client.post(&url))?
             .header(
                 reqwest::header::CONTENT_TYPE,
                 "application/x-www-form-urlencoded",
@@ -489,7 +493,7 @@ impl ZulipBot {
 
         let body = serde_urlencoded::to_string(&params).unwrap_or_default();
         let res = self
-            .authenticate(self.client.post(&url))
+            .authenticate(self.client.post(&url))?
             .header(
                 reqwest::header::CONTENT_TYPE,
                 "application/x-www-form-urlencoded",
@@ -534,7 +538,7 @@ impl ZulipBot {
 
         let body = serde_urlencoded::to_string(&params).unwrap_or_default();
         let res = self
-            .authenticate(self.client.post(&url))
+            .authenticate(self.client.post(&url))?
             .header(
                 reqwest::header::CONTENT_TYPE,
                 "application/x-www-form-urlencoded",
@@ -603,7 +607,7 @@ impl ZulipBot {
         debug!(queue_id, last_event_id, "fetching Zulip events");
 
         let res = self
-            .authenticate(self.client.get(&url))
+            .authenticate(self.client.get(&url))?
             .send()
             .await
             .map_err(|e| AgentError::Zulip(format!("HTTP error during events fetch: {e}")))?;
@@ -698,7 +702,7 @@ impl ZulipBot {
         }
         let failure = |_: reqwest::Error| AgentError::Zulip("attachment transport failed".into());
         let mut res = self
-            .authenticate(self.client.get(url.clone()))
+            .authenticate(self.client.get(url.clone()))?
             .send()
             .await
             .map_err(failure)?;

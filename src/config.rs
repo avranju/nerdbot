@@ -645,6 +645,29 @@ fn default_zulip_poll_interval_secs() -> u64 {
 fn default_zulip_presence_ping_interval_secs() -> u64 {
     DEFAULT_ZULIP_PRESENCE_PING_INTERVAL_SECS
 }
+/// Plain HTTP is restricted to local development endpoints.
+pub(crate) fn secure_endpoint(raw: &str) -> Result<(), AgentError> {
+    let url =
+        Url::parse(raw.trim()).map_err(|_| AgentError::Config("invalid service URL".into()))?;
+    let local = match url.host() {
+        Some(url::Host::Domain("localhost")) => true,
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    };
+    if url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !(url.scheme() == "https" || url.scheme() == "http" && local)
+    {
+        return Err(AgentError::Config(
+            "service endpoints require HTTPS without embedded credentials (HTTP only for loopback)"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 impl AppConfig {
     /// Load configuration from a TOML file.
     pub fn from_file(path: &std::path::Path) -> Result<Self, AgentError> {
@@ -661,6 +684,9 @@ impl AppConfig {
 
     /// Validate cross-field configuration constraints after TOML defaults are applied.
     pub fn validate(&self) -> Result<(), AgentError> {
+        if let Some(endpoint) = &self.llm.endpoint {
+            secure_endpoint(endpoint)?;
+        }
         let telegram = &self.channels.telegram;
         if self.shell.enabled {
             for (enabled, senders) in [
@@ -754,6 +780,7 @@ impl AppConfig {
                         .into(),
                 ));
             }
+            secure_endpoint(site_url)?;
             let parsed = Url::parse(site_url).map_err(|e| {
                 AgentError::Config(format!("channels.zulip.site_url is not a valid URL: {e}"))
             })?;
@@ -883,6 +910,7 @@ impl AppConfig {
                             server.name
                         )));
                     }
+                    secure_endpoint(url)?;
                     if bearer_token_env
                         .as_deref()
                         .is_some_and(|env| env.trim().is_empty())

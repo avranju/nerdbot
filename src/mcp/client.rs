@@ -63,10 +63,12 @@ impl McpClientHandle {
         connect_timeout: Duration,
         call_timeout: Duration,
     ) -> Result<Arc<Self>, AgentError> {
+        let url = url.into();
+        crate::config::secure_endpoint(&url)?;
         let http = McpHttpClient::new(connect_timeout, call_timeout, bearer_token.clone())?;
         Ok(Arc::new(Self {
             server_name: server_name.into(),
-            url: url.into().trim().to_owned(),
+            url: url.trim().to_owned(),
             bearer_token,
             connect_timeout,
             call_timeout,

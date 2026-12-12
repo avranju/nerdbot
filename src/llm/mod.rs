@@ -54,6 +54,9 @@ impl LlmClient {
     /// a `ServiceTargetResolver` is installed to override the default
     /// endpoint and/or auth for every request.
     pub fn from_config(config: &AppConfig) -> Result<Self, AgentError> {
+        if let Some(endpoint) = &config.llm.endpoint {
+            crate::config::secure_endpoint(endpoint)?;
+        }
         let mut builder = genai::Client::builder();
 
         // Cache optional overrides at construction time.
