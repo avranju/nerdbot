@@ -13,62 +13,65 @@ use crate::error::AgentError;
 use crate::tools::traits::{Tool, ToolContext, ToolOutput};
 use crate::workspace::sandbox::WorkspaceSandbox;
 
-/// Validate that every existing component in the resolved path tree
-/// is within the workspace. Checks each symlink target and ensures
-/// no component is a dangling symlink. Must be called BEFORE any
-/// filesystem mutation (create_dir_all, write, etc.).
-fn validate_path_tree(
-    sandbox: &WorkspaceSandbox,
-    resolved: &std::path::Path,
-) -> Result<(), AgentError> {
-    let relative = resolved
-        .strip_prefix(sandbox.root())
-        .ok()
-        .unwrap_or(resolved);
+use rustix::fs::{self, Mode, OFlags};
+use std::{
+    fs::File,
+    io::Read,
+    path::{Component, Path},
+};
 
-    let components: Vec<_> = relative.components().collect();
-    let total = components.len();
+fn io_error(e: impl std::fmt::Display) -> AgentError {
+    AgentError::FileIo(e.to_string())
+}
 
-    let mut current: std::path::PathBuf = sandbox.root().to_path_buf();
-    for (i, component) in components.iter().enumerate() {
-        let component_str = component.as_os_str().to_string_lossy().to_string();
-        let next = current.join(&component_str);
-
-        // Check if this component exists using symlink_metadata (doesn't follow symlinks)
-        match std::fs::symlink_metadata(&next) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    // Symlink: verify its target is within the workspace
-                    match std::fs::canonicalize(&next) {
-                        Ok(target) => {
-                            if !target.starts_with(sandbox.root()) {
-                                return Err(AgentError::SandboxViolation);
-                            }
-                        }
-                        Err(_) => {
-                            // Dangling symlink — reject
-                            return Err(AgentError::SandboxViolation);
-                        }
-                    }
-                } else if !meta.is_dir() {
-                    // It's a regular file (or other non-directory).
-                    // Only reject if this is an intermediate component —
-                    // the final component is allowed to be a file (the target).
-                    if i < total - 1 {
-                        return Err(AgentError::SandboxViolation);
-                    }
-                }
-                // If it's a regular directory, continue walking
+// Each lookup is a single component relative to a pinned directory. Never
+// follow a symlink, even when a name changes between mkdir and open.
+fn open_entry(sandbox: &WorkspaceSandbox, path: &str, flags: OFlags) -> Result<File, AgentError> {
+    let root = sandbox.root();
+    let path = Path::new(path);
+    let path = if path.is_absolute() {
+        path.strip_prefix(root)
+            .map_err(|_| AgentError::SandboxViolation)?
+    } else {
+        path
+    };
+    if path.components().any(|c| c == Component::ParentDir) {
+        return Err(AgentError::SandboxViolation);
+    }
+    let safe = OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let dir = safe | OFlags::DIRECTORY | OFlags::RDONLY;
+    let mut current = fs::open(root, dir, Mode::empty()).map_err(io_error)?;
+    let mut parts = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(p) => Some(p),
+            _ => None,
+        })
+        .peekable();
+    while let Some(name) = parts.next() {
+        if parts.peek().is_none() && !flags.contains(OFlags::DIRECTORY) {
+            let file = File::from(
+                fs::openat(&current, name, safe | flags, Mode::from_raw_mode(0o600))
+                    .map_err(io_error)?,
+            );
+            let meta = file.metadata().map_err(io_error)?;
+            if !meta.is_file() || std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+                return Err(AgentError::SandboxViolation);
             }
-            Err(_) => {
-                // Component doesn't exist yet — safe to create later
+            return Ok(file);
+        }
+        if flags.contains(OFlags::CREATE) {
+            match fs::mkdirat(&current, name, Mode::RWXU) {
+                Ok(()) | Err(rustix::io::Errno::EXIST) => (),
+                Err(e) => return Err(io_error(e)),
             }
         }
-
-        current = next;
+        current = fs::openat(&current, name, dir, Mode::empty()).map_err(io_error)?;
     }
-
-    Ok(())
+    if !flags.contains(OFlags::DIRECTORY) {
+        return Err(AgentError::SandboxViolation);
+    }
+    Ok(current.into())
 }
 
 /// Shared configuration for all file I/O tools.
@@ -153,12 +156,10 @@ impl Tool for ReadFile {
             self.config.max_write_bytes,
         );
 
-        let resolved = sandbox.resolve(std::path::Path::new(path_str))?;
-        sandbox.check_read_size(resolved.metadata().map(|m| m.len() as usize).unwrap_or(0))?;
-
-        let content = std::fs::read_to_string(&resolved).map_err(|e| {
-            AgentError::FileIo(format!("Failed to read file '{}': {e}", resolved.display()))
-        })?;
+        let mut file = open_entry(&sandbox, path_str, OFlags::RDONLY)?;
+        sandbox.check_read_size(file.metadata().map_err(io_error)?.len() as usize)?;
+        let mut content = String::new();
+        file.read_to_string(&mut content).map_err(io_error)?;
 
         Ok(ToolOutput {
             success: true,
@@ -240,29 +241,9 @@ impl Tool for WriteFile {
 
         sandbox.check_write_size(content.len())?;
 
-        let resolved = sandbox.resolve(std::path::Path::new(path_str))?;
-
-        // Validate the entire path tree BEFORE creating any directories.
-        // This prevents symlink-escape attacks where create_dir_all would
-        // follow a symlink to create directories outside the workspace.
-        validate_path_tree(&sandbox, &resolved)?;
-
-        // Create parent directories if they don't exist (now safe, tree validated)
-        if let Some(parent) = resolved.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                AgentError::FileIo(format!(
-                    "Failed to create parent directory '{}': {e}",
-                    parent.display()
-                ))
-            })?;
-        }
-
-        std::fs::write(&resolved, content).map_err(|e| {
-            AgentError::FileIo(format!(
-                "Failed to write file '{}': {e}",
-                resolved.display()
-            ))
-        })?;
+        let mut file = open_entry(&sandbox, path_str, OFlags::CREATE | OFlags::WRONLY)?;
+        file.set_len(0).map_err(io_error)?;
+        file.write_all(content.as_bytes()).map_err(io_error)?;
 
         Ok(ToolOutput {
             success: true,
@@ -343,53 +324,14 @@ impl Tool for AppendFile {
 
         sandbox.check_write_size(content.len())?;
 
-        let resolved = sandbox.resolve(std::path::Path::new(path_str))?;
-
-        // Check existing file size and ensure total won't exceed the write limit.
-        let existing_size = resolved
-            .metadata()
-            .ok()
-            .map(|m| m.len() as usize)
-            .unwrap_or(0);
-        if existing_size + content.len() > self.config.max_write_bytes {
-            return Err(AgentError::FileIo(format!(
-                "Append would exceed write limit: {} + {} > {}",
-                existing_size,
-                content.len(),
-                self.config.max_write_bytes
-            )));
-        }
-
-        // Validate the entire path tree BEFORE creating any directories.
-        validate_path_tree(&sandbox, &resolved)?;
-
-        // Create parent directories if they don't exist (now safe, tree validated)
-        if let Some(parent) = resolved.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                AgentError::FileIo(format!(
-                    "Failed to create parent directory '{}': {e}",
-                    parent.display()
-                ))
-            })?;
-        }
-
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&resolved)
-            .map_err(|e| {
-                AgentError::FileIo(format!(
-                    "Failed to open file for appending '{}': {e}",
-                    resolved.display()
-                ))
-            })?
-            .write_all(content.as_bytes())
-            .map_err(|e| {
-                AgentError::FileIo(format!(
-                    "Failed to append to file '{}': {e}",
-                    resolved.display()
-                ))
-            })?;
+        let mut file = open_entry(
+            &sandbox,
+            path_str,
+            OFlags::CREATE | OFlags::WRONLY | OFlags::APPEND,
+        )?;
+        let existing = file.metadata().map_err(io_error)?.len() as usize;
+        sandbox.check_write_size(existing.saturating_add(content.len()))?;
+        file.write_all(content.as_bytes()).map_err(io_error)?;
 
         Ok(ToolOutput {
             success: true,
@@ -454,26 +396,16 @@ impl Tool for ListDirectory {
             self.config.max_write_bytes,
         );
 
-        let resolved = sandbox.resolve(std::path::Path::new(path_str))?;
-
-        let entries = std::fs::read_dir(&resolved).map_err(|e| {
-            AgentError::FileIo(format!(
-                "Failed to read directory '{}': {e}",
-                resolved.display()
-            ))
-        })?;
-
-        let mut items: Vec<serde_json::Value> = Vec::new();
+        let directory = open_entry(&sandbox, path_str, OFlags::DIRECTORY)?;
+        let entries = fs::Dir::read_from(&directory).map_err(io_error)?;
+        let mut items = Vec::new();
         for entry in entries {
-            let entry = entry
-                .map_err(|e| AgentError::FileIo(format!("Error reading directory entry: {e}")))?;
-
-            let file_name = entry.file_name().to_string_lossy().to_string();
-            let metadata = entry.metadata().map_err(|e| {
-                AgentError::FileIo(format!("Failed to read metadata for '{}': {e}", file_name))
-            })?;
-
-            let entry_type = if metadata.is_dir() {
+            let entry = entry.map_err(io_error)?;
+            let file_name = entry.file_name().to_string_lossy();
+            if file_name == "." || file_name == ".." {
+                continue;
+            }
+            let entry_type = if entry.file_type() == fs::FileType::Directory {
                 "directory"
             } else {
                 "file"

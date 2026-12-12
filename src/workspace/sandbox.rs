@@ -28,28 +28,11 @@ impl WorkspaceSandbox {
     /// within the workspace root; relative paths are resolved against it.
     /// Rejects path traversal attempts (e.g. `..` components).
     pub fn resolve(&self, relative: &Path) -> Result<PathBuf, AgentError> {
-        // Handle absolute paths: accept if inside the workspace root,
-        // reject if outside. This allows the LLM to send absolute paths
-        // like "/workspace" without triggering a sandbox violation.
-        if relative.is_absolute() {
-            let canonical = relative
-                .canonicalize()
-                .unwrap_or_else(|_| relative.to_path_buf());
-            if canonical.starts_with(&self.root) {
-                return Ok(canonical);
-            }
+        if relative
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        {
             return Err(AgentError::SandboxViolation);
-        }
-
-        // Reject any path that contains `..` components
-        for component in relative.components() {
-            match component {
-                std::path::Component::Normal(_) => {}
-                std::path::Component::ParentDir => {
-                    return Err(AgentError::SandboxViolation);
-                }
-                _ => {}
-            }
         }
 
         let resolved = self.root.join(relative);
