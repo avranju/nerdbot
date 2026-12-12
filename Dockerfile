@@ -33,5 +33,9 @@ WORKDIR /app
 # Copy the release binary
 COPY --from=builder /app/target/release/nerdbot /usr/local/bin/nerdbot
 
+RUN groupadd --gid 1000 nerdbot && useradd --uid 1000 --gid 1000 --create-home nerdbot && \
+    install -d -m 0700 -o nerdbot -g nerdbot /data /workspace
+USER 1000:1000
+
 ENTRYPOINT ["nerdbot"]
 CMD ["--config", "/config/config.toml"]

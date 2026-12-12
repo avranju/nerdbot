@@ -4,6 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: nerdbot
+    user: "1000:1000"
     restart: unless-stopped
     volumes:
       - ./config:/config:ro

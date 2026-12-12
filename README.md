@@ -105,6 +105,9 @@ Use Docker Compose when you want a production-style run with mounted config, per
 ```bash
 # 1. Create configuration directories
 mkdir -p config workspace
+# The runtime is UID:GID 1000:1000. Also migrate existing data volumes
+# while stopped; ensure this UID can read the read-only config mount.
+sudo chown 1000:1000 workspace
 
 # 2. Copy example files
 cp config.toml.example config/config.toml
