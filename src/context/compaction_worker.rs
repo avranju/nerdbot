@@ -65,8 +65,16 @@ impl CompactionWorker {
         let latest_summary =
             crate::storage::summaries::get_latest_summary(pool, session_id).await?;
 
-        // Load all messages for the session
-        let all_messages = crate::storage::messages::list_messages(pool, session_id, None).await?;
+        let all_messages = crate::storage::messages::history_page(
+            pool,
+            session_id,
+            latest_summary
+                .as_ref()
+                .map(|s| s.covers_through_message_id.as_str()),
+            true,
+            512usize.saturating_add(self.recent_turns_to_preserve),
+        )
+        .await?;
 
         if all_messages.is_empty() {
             return Err(AgentError::Compaction("No messages to compact".into()));
@@ -147,8 +155,16 @@ impl CompactionWorker {
         let latest_summary =
             crate::storage::summaries::get_latest_summary(pool, session_id).await?;
 
-        let all_messages = crate::storage::messages::list_messages(pool, session_id, None).await?;
-
+        let all_messages = crate::storage::messages::history_page(
+            pool,
+            session_id,
+            latest_summary
+                .as_ref()
+                .map(|s| s.covers_through_message_id.as_str()),
+            true,
+            512usize.saturating_add(self.recent_turns_to_preserve),
+        )
+        .await?;
         let compactable = self.select_compactable(&all_messages, &latest_summary)?;
         self.bound_compaction_prompt(&latest_summary, &compactable, budget)
             .map(|(prompt, _)| prompt)

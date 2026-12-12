@@ -194,21 +194,16 @@ impl ContextManager {
         session_id: &str,
         summary: &Option<StoredSummary>,
     ) -> Result<Vec<StoredMessage>, crate::error::AgentError> {
-        let stored = crate::storage::messages::list_messages(&self.pool, session_id, None).await?;
-
-        // Use row order and the boundary ID, rather than timestamps, which
-        // can tie. An old boundary inside an exchange is safe after normalization.
-        let boundary = summary.as_ref().and_then(|summary| {
-            stored
-                .iter()
-                .position(|message| message.id == summary.covers_through_message_id)
-        });
-        let messages = match boundary {
-            Some(index) => stored.into_iter().take(index).collect(),
-            None => stored,
-        };
-
-        Ok(messages)
+        crate::storage::messages::history_page(
+            &self.pool,
+            session_id,
+            summary
+                .as_ref()
+                .map(|s| s.covers_through_message_id.as_str()),
+            false,
+            512,
+        )
+        .await
     }
 
     /// Select recent coherent units, never slicing an assistant call batch.

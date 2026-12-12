@@ -5,7 +5,6 @@ use sqlx::SqlitePool;
 
 use crate::context::budget::ContextBudget;
 use crate::error::AgentError;
-use crate::storage::messages::StoredMessage;
 
 /// Metadata about the latest persisted context summary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,12 +41,13 @@ impl ContextDiagnosticsSnapshot {
     ) -> Result<Self, AgentError> {
         let latest_summary =
             crate::storage::summaries::get_latest_summary(pool, session_id).await?;
-        let all_messages = crate::storage::messages::list_messages(pool, session_id, None).await?;
-        let raw_messages = messages_after_summary(&all_messages, latest_summary.as_ref());
-        let estimated_uncompacted_tokens = raw_messages
-            .iter()
-            .map(|message| estimate_stored_message_tokens(message))
-            .sum();
+        let (count,tokens):(i64,i64)=sqlx::query_as("SELECT count(*),coalesce(sum(coalesce(token_estimate,max(1,octet_length(coalesce(structured_content_json,content))/4))),0)
+FROM messages WHERE chat_session_id=?1 AND (created_at,rowid) > (
+ SELECT created_at,rowid FROM messages WHERE id=?2 AND chat_session_id=?1 UNION ALL SELECT '',0 LIMIT 1)")
+.bind(session_id).bind(latest_summary.as_ref().map(|s|&s.covers_through_message_id))
+.fetch_one(pool).await.map_err(|e|AgentError::Storage(e.to_string()))?;
+        let estimated_uncompacted_tokens = tokens as usize;
+        let count = count as usize;
         let usable_input_budget = budget.usable_input_budget();
         let soft_threshold_tokens = budget.soft_threshold_tokens();
         let hard_threshold_tokens = budget.hard_threshold_tokens();
@@ -59,8 +59,8 @@ impl ContextDiagnosticsSnapshot {
 
         Ok(Self {
             session_id: session_id.to_string(),
-            raw_message_count: raw_messages.len(),
-            preserved_raw_message_count: raw_messages.len().min(recent_turns_to_preserve),
+            raw_message_count: count,
+            preserved_raw_message_count: count.min(recent_turns_to_preserve),
             estimated_uncompacted_tokens,
             usable_input_budget,
             soft_threshold_tokens,
@@ -83,31 +83,4 @@ impl ContextDiagnosticsSnapshot {
     pub fn should_compact(&self) -> bool {
         self.estimated_uncompacted_tokens >= self.soft_threshold_tokens
     }
-}
-
-fn messages_after_summary<'a>(
-    messages: &'a [StoredMessage],
-    summary: Option<&crate::storage::summaries::StoredSummary>,
-) -> Vec<&'a StoredMessage> {
-    let boundary = summary.and_then(|summary| {
-        messages
-            .iter()
-            .position(|message| message.id == summary.covers_through_message_id)
-    });
-    messages[..boundary.unwrap_or(messages.len())]
-        .iter()
-        .collect()
-}
-
-fn estimate_stored_message_tokens(message: &StoredMessage) -> usize {
-    message
-        .token_estimate
-        .map(|tokens| tokens as usize)
-        .or_else(|| {
-            message
-                .to_message()
-                .ok()
-                .map(|message| super::manager::estimate_tokens_for_message(&message))
-        })
-        .unwrap_or(0)
 }

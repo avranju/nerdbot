@@ -278,6 +278,40 @@ pub fn deserialize_snapshot(snapshot: &str) -> Result<Vec<ChatMessage>, AgentErr
         .collect()
 }
 
+/// One bounded page, newest first on return. For compaction read from
+/// the oldest uncovered row instead; never jump over an oversized row.
+/// Materialize only row keys and sizes until the cumulative cut is known.
+pub async fn history_page(
+    pool: &SqlitePool,
+    session: &str,
+    after: Option<&str>,
+    oldest: bool,
+    limit: usize,
+) -> Result<Vec<StoredMessage>, AgentError> {
+    macro_rules! page {
+        ($order:literal)=>{concat!(
+        "WITH candidates AS MATERIALIZED (
+            SELECT rowid AS seq, created_at AS ts, octet_length(content)+coalesce(octet_length(structured_content_json),0) AS bytes
+            FROM messages WHERE chat_session_id=?1 AND (created_at,rowid) > (
+                SELECT created_at,rowid FROM messages WHERE id=?2 AND chat_session_id=?1 UNION ALL SELECT '',0 LIMIT 1
+            ) ORDER BY created_at ",$order,",rowid ",$order," LIMIT ?3
+        ), sized AS (
+            SELECT seq,sum(bytes) OVER (ORDER BY ts ",$order,",seq ",$order,") AS total FROM candidates
+        )
+        SELECT m.* FROM sized CROSS JOIN messages m ON m.rowid=sized.seq
+        WHERE total<=8388608 ORDER BY m.created_at DESC,m.rowid DESC"
+        )};
+    }
+    let sql = if oldest { page!("ASC") } else { page!("DESC") };
+    sqlx::query_as::<_, StoredMessage>(sql)
+        .bind(session)
+        .bind(after)
+        .bind(limit.min(2048) as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| AgentError::Storage(e.to_string()))
+}
+
 /// List messages for a session, ordered by creation time.
 pub async fn list_messages(
     pool: &SqlitePool,

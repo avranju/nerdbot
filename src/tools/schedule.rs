@@ -176,7 +176,8 @@ impl Tool for ScheduleJob {
                 crate::storage::sessions::get_session_for_address(&pool, &address).await?
             {
                 let stored =
-                    crate::storage::messages::list_messages(&pool, &session.id, None).await?;
+                    crate::storage::messages::history_page(&pool, &session.id, None, false, 32)
+                        .await?;
                 let messages: Vec<genai::chat::ChatMessage> = stored
                     .into_iter()
                     .rev() // DESC to ASC
