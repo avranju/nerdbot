@@ -150,6 +150,9 @@ impl ChannelMessageHandler {
         max_attachment_bytes: usize,
         max_text_document_chars: usize,
     ) -> Result<(), AgentError> {
+        if msg.message_type == "stream" && msg.stream_id.is_none_or(|id| id <= 0) {
+            return Ok(());
+        }
         let Some(content) = crate::zulip::update::addressed_zulip_content(msg, bot) else {
             debug!(
                 message_id = msg.id,

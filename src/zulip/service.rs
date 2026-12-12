@@ -48,7 +48,12 @@ impl ChannelService for ZulipService {
     ) -> Result<(), AgentError> {
         let recipient = if let Some(ref topic) = address.thread_id {
             ZulipRecipient::Stream {
-                stream_name: address.conversation_id.clone(),
+                stream_id: address
+                    .conversation_id
+                    .strip_prefix("stream:")
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .filter(|id| *id > 0 && address.conversation_id == format!("stream:{id}"))
+                    .ok_or(AgentError::PermissionDenied)?,
                 topic: topic.clone(),
             }
         } else {

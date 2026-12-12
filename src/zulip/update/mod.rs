@@ -55,7 +55,7 @@ pub trait ZulipUpdate {
 
 /// Resolve a Zulip message to a ConversationAddress.
 ///
-/// - Stream messages: `conversation_id` = stream name, `thread_id` = topic
+/// - Stream messages: `conversation_id` = stream:<numeric ID>, `thread_id` = topic
 /// - Private messages: `conversation_id` = sorted comma-separated participant emails
 pub fn resolve_zulip_address(msg: &ZulipMessage, bot_email: &str) -> ConversationAddress {
     resolve_zulip_address_for_user(msg, bot_email, None)
@@ -69,10 +69,7 @@ pub fn resolve_zulip_address_for_user(
     bot_user_id: Option<i64>,
 ) -> ConversationAddress {
     if msg.message_type == "stream" {
-        let stream_name = match &msg.display_recipient {
-            ZulipDisplayRecipient::Stream(s) => s.clone(),
-            _ => msg.stream_id.map(|id| id.to_string()).unwrap_or_default(),
-        };
+        let stream_name = format!("stream:{}", msg.stream_id.unwrap_or_default());
         let topic = msg.subject.clone().unwrap_or_else(|| "general".to_string());
         ConversationAddress::new("zulip", stream_name, Some(topic))
     } else {

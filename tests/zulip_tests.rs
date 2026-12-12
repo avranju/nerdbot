@@ -69,7 +69,7 @@ async fn test_send_message_url_construction() {
     );
 
     let recipient = ZulipRecipient::Stream {
-        stream_name: "general".into(),
+        stream_id: 42,
         topic: "test".into(),
     };
     let result = bot.send_message(&recipient, "Hello").await;
@@ -579,7 +579,7 @@ fn test_resolve_stream_address() {
 
     let address = resolve_zulip_address(&msg, "bot@test.com");
     assert_eq!(address.channel_id, "zulip");
-    assert_eq!(address.conversation_id, "engineering");
+    assert_eq!(address.conversation_id, "stream:42");
     assert_eq!(address.thread_id, Some("deployment".into()));
 }
 
@@ -598,7 +598,7 @@ fn test_resolve_stream_address_no_topic() {
     };
 
     let address = resolve_zulip_address(&msg, "bot@test.com");
-    assert_eq!(address.conversation_id, "general");
+    assert_eq!(address.conversation_id, "stream:1");
     assert_eq!(address.thread_id, Some("general".into()));
 }
 
@@ -1110,7 +1110,7 @@ async fn test_send_message_api_error() {
     );
 
     let recipient = ZulipRecipient::Stream {
-        stream_name: "nonexistent".into(),
+        stream_id: 999,
         topic: "test".into(),
     };
     let result = bot.send_message(&recipient, "hello").await;

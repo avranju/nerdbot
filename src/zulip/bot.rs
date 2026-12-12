@@ -37,7 +37,7 @@ pub fn build_bot_mention_pattern(bot_name: &str) -> Option<regex::Regex> {
 #[derive(Debug, Clone)]
 pub enum ZulipRecipient {
     /// A stream message with a topic.
-    Stream { stream_name: String, topic: String },
+    Stream { stream_id: i64, topic: String },
     /// A private message to a list of user email addresses.
     Private { emails: Vec<String> },
 }
@@ -358,9 +358,9 @@ impl ZulipBot {
         let mut params: Vec<(&str, String)> = vec![("content", content.to_string())];
 
         match recipient {
-            ZulipRecipient::Stream { stream_name, topic } => {
+            ZulipRecipient::Stream { stream_id, topic } => {
                 params.push(("type", "stream".to_string()));
-                params.push(("to", stream_name.clone()));
+                params.push(("to", stream_id.to_string()));
                 params.push(("topic", topic.clone()));
             }
             ZulipRecipient::Private { emails } => {
