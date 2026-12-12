@@ -57,7 +57,11 @@ impl LlmClient {
         if let Some(endpoint) = &config.llm.endpoint {
             crate::config::secure_endpoint(endpoint)?;
         }
-        let mut builder = genai::Client::builder();
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| AgentError::Config("failed to build model HTTP client".into()))?;
+        let mut builder = genai::Client::builder().with_reqwest(http);
 
         // Cache optional overrides at construction time.
         let endpoint = config.llm.endpoint.as_deref().map(normalize_endpoint);
