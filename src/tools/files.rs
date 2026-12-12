@@ -145,31 +145,38 @@ impl Tool for ReadFile {
         args: serde_json::Value,
         ctx: ToolContext,
     ) -> Result<ToolOutput, AgentError> {
-        let path_str = args
-            .get("path")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| AgentError::InvalidToolArgs("missing or invalid 'path' field".into()))?;
+        let config = self.config.clone();
+        tokio::task::spawn_blocking(move || {
+            let path_str = args.get("path").and_then(|v| v.as_str()).ok_or_else(|| {
+                AgentError::InvalidToolArgs("missing or invalid 'path' field".into())
+            })?;
 
-        let sandbox = WorkspaceSandbox::new(
-            ctx.workspace_root.clone(),
-            self.config.max_read_bytes,
-            self.config.max_write_bytes,
-        );
+            let sandbox = WorkspaceSandbox::new(
+                ctx.workspace_root.clone(),
+                config.max_read_bytes,
+                config.max_write_bytes,
+            );
 
-        let mut file = open_entry(&sandbox, path_str, OFlags::RDONLY)?;
-        sandbox.check_read_size(file.metadata().map_err(io_error)?.len() as usize)?;
-        let mut content = String::new();
-        file.read_to_string(&mut content).map_err(io_error)?;
+            let file = open_entry(&sandbox, path_str, OFlags::RDONLY)?;
+            sandbox.check_read_size(file.metadata().map_err(io_error)?.len() as usize)?;
+            let mut content = String::new();
+            file.take((config.max_read_bytes as u64).saturating_add(1))
+                .read_to_string(&mut content)
+                .map_err(io_error)?;
+            sandbox.check_read_size(content.len())?;
 
-        Ok(ToolOutput {
-            success: true,
-            data: json!({
-                "path": path_str,
-                "content": content,
-                "bytes": content.len(),
-            }),
-            summary: format!("Read {} bytes from {}", content.len(), path_str),
+            Ok(ToolOutput {
+                success: true,
+                data: json!({
+                    "path": path_str,
+                    "content": content,
+                    "bytes": content.len(),
+                }),
+                summary: format!("Read {} bytes from {}", content.len(), path_str),
+            })
         })
+        .await
+        .map_err(io_error)?
     }
 }
 
@@ -221,38 +228,43 @@ impl Tool for WriteFile {
         args: serde_json::Value,
         ctx: ToolContext,
     ) -> Result<ToolOutput, AgentError> {
-        let path_str = args
-            .get("path")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| AgentError::InvalidToolArgs("missing or invalid 'path' field".into()))?;
-
-        let content = args
-            .get("content")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| {
-                AgentError::InvalidToolArgs("missing or invalid 'content' field".into())
+        let config = self.config.clone();
+        tokio::task::spawn_blocking(move || {
+            let path_str = args.get("path").and_then(|v| v.as_str()).ok_or_else(|| {
+                AgentError::InvalidToolArgs("missing or invalid 'path' field".into())
             })?;
 
-        let sandbox = WorkspaceSandbox::new(
-            ctx.workspace_root.clone(),
-            self.config.max_read_bytes,
-            self.config.max_write_bytes,
-        );
+            let content = args
+                .get("content")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    AgentError::InvalidToolArgs("missing or invalid 'content' field".into())
+                })?;
 
-        sandbox.check_write_size(content.len())?;
+            let sandbox = WorkspaceSandbox::new(
+                ctx.workspace_root.clone(),
+                config.max_read_bytes,
+                config.max_write_bytes,
+            );
 
-        let mut file = open_entry(&sandbox, path_str, OFlags::CREATE | OFlags::WRONLY)?;
-        file.set_len(0).map_err(io_error)?;
-        file.write_all(content.as_bytes()).map_err(io_error)?;
+            sandbox.check_write_size(content.len())?;
 
-        Ok(ToolOutput {
-            success: true,
-            data: json!({
-                "path": path_str,
-                "bytes_written": content.len(),
-            }),
-            summary: format!("Wrote {} bytes to {}", content.len(), path_str),
+            let mut file = open_entry(&sandbox, path_str, OFlags::CREATE | OFlags::WRONLY)?;
+            file.try_lock().map_err(io_error)?;
+            file.set_len(0).map_err(io_error)?;
+            file.write_all(content.as_bytes()).map_err(io_error)?;
+
+            Ok(ToolOutput {
+                success: true,
+                data: json!({
+                    "path": path_str,
+                    "bytes_written": content.len(),
+                }),
+                summary: format!("Wrote {} bytes to {}", content.len(), path_str),
+            })
         })
+        .await
+        .map_err(io_error)?
     }
 }
 
@@ -304,43 +316,48 @@ impl Tool for AppendFile {
         args: serde_json::Value,
         ctx: ToolContext,
     ) -> Result<ToolOutput, AgentError> {
-        let path_str = args
-            .get("path")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| AgentError::InvalidToolArgs("missing or invalid 'path' field".into()))?;
-
-        let content = args
-            .get("content")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| {
-                AgentError::InvalidToolArgs("missing or invalid 'content' field".into())
+        let config = self.config.clone();
+        tokio::task::spawn_blocking(move || {
+            let path_str = args.get("path").and_then(|v| v.as_str()).ok_or_else(|| {
+                AgentError::InvalidToolArgs("missing or invalid 'path' field".into())
             })?;
 
-        let sandbox = WorkspaceSandbox::new(
-            ctx.workspace_root.clone(),
-            self.config.max_read_bytes,
-            self.config.max_write_bytes,
-        );
+            let content = args
+                .get("content")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    AgentError::InvalidToolArgs("missing or invalid 'content' field".into())
+                })?;
 
-        sandbox.check_write_size(content.len())?;
+            let sandbox = WorkspaceSandbox::new(
+                ctx.workspace_root.clone(),
+                config.max_read_bytes,
+                config.max_write_bytes,
+            );
 
-        let mut file = open_entry(
-            &sandbox,
-            path_str,
-            OFlags::CREATE | OFlags::WRONLY | OFlags::APPEND,
-        )?;
-        let existing = file.metadata().map_err(io_error)?.len() as usize;
-        sandbox.check_write_size(existing.saturating_add(content.len()))?;
-        file.write_all(content.as_bytes()).map_err(io_error)?;
+            sandbox.check_write_size(content.len())?;
 
-        Ok(ToolOutput {
-            success: true,
-            data: json!({
-                "path": path_str,
-                "bytes_appended": content.len(),
-            }),
-            summary: format!("Appended {} bytes to {}", content.len(), path_str),
+            let mut file = open_entry(
+                &sandbox,
+                path_str,
+                OFlags::CREATE | OFlags::WRONLY | OFlags::APPEND,
+            )?;
+            file.try_lock().map_err(io_error)?;
+            let existing = file.metadata().map_err(io_error)?.len() as usize;
+            sandbox.check_write_size(existing.saturating_add(content.len()))?;
+            file.write_all(content.as_bytes()).map_err(io_error)?;
+
+            Ok(ToolOutput {
+                success: true,
+                data: json!({
+                    "path": path_str,
+                    "bytes_appended": content.len(),
+                }),
+                summary: format!("Appended {} bytes to {}", content.len(), path_str),
+            })
         })
+        .await
+        .map_err(io_error)?
     }
 }
 
@@ -388,51 +405,61 @@ impl Tool for ListDirectory {
         args: serde_json::Value,
         ctx: ToolContext,
     ) -> Result<ToolOutput, AgentError> {
-        let path_str = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let config = self.config.clone();
+        tokio::task::spawn_blocking(move || {
+            let path_str = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
 
-        let sandbox = WorkspaceSandbox::new(
-            ctx.workspace_root.clone(),
-            self.config.max_read_bytes,
-            self.config.max_write_bytes,
-        );
+            let sandbox = WorkspaceSandbox::new(
+                ctx.workspace_root.clone(),
+                config.max_read_bytes,
+                config.max_write_bytes,
+            );
 
-        let directory = open_entry(&sandbox, path_str, OFlags::DIRECTORY)?;
-        let entries = fs::Dir::read_from(&directory).map_err(io_error)?;
-        let mut items = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(io_error)?;
-            let file_name = entry.file_name().to_string_lossy();
-            if file_name == "." || file_name == ".." {
-                continue;
+            let directory = open_entry(&sandbox, path_str, OFlags::DIRECTORY)?;
+            let entries = fs::Dir::read_from(&directory).map_err(io_error)?;
+            let mut items = Vec::new();
+            let mut remaining = config.max_read_bytes;
+            for entry in entries {
+                let entry = entry.map_err(io_error)?;
+                let file_name = entry.file_name().to_string_lossy();
+                if file_name == "." || file_name == ".." {
+                    continue;
+                }
+                let entry_type = if entry.file_type() == fs::FileType::Directory {
+                    "directory"
+                } else {
+                    "file"
+                };
+
+                if items.len() >= 512 || file_name.len() + 48 > remaining {
+                    return Err(io_error("directory listing exceeds limit"));
+                }
+                remaining -= file_name.len() + 48;
+                items.push(json!({
+                    "name": file_name,
+                    "type": entry_type,
+                }));
             }
-            let entry_type = if entry.file_type() == fs::FileType::Directory {
-                "directory"
-            } else {
-                "file"
-            };
 
-            items.push(json!({
-                "name": file_name,
-                "type": entry_type,
-            }));
-        }
+            // Sort entries by name for deterministic output
+            items.sort_by(|a, b| {
+                a["name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .cmp(b["name"].as_str().unwrap_or(""))
+            });
 
-        // Sort entries by name for deterministic output
-        items.sort_by(|a, b| {
-            a["name"]
-                .as_str()
-                .unwrap_or("")
-                .cmp(b["name"].as_str().unwrap_or(""))
-        });
-
-        Ok(ToolOutput {
-            success: true,
-            data: json!({
-                "path": path_str,
-                "entries": items,
-                "count": items.len(),
-            }),
-            summary: format!("Listed {} items in {}", items.len(), path_str),
+            Ok(ToolOutput {
+                success: true,
+                data: json!({
+                    "path": path_str,
+                    "entries": items,
+                    "count": items.len(),
+                }),
+                summary: format!("Listed {} items in {}", items.len(), path_str),
+            })
         })
+        .await
+        .map_err(io_error)?
     }
 }

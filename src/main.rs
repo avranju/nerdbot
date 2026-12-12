@@ -287,7 +287,16 @@ async fn build_tool_registry(
     registry.register(TodoUpdate)?;
     registry.register(TodoDelete)?;
 
-    let file_config = FileConfig::from(config.files.clone());
+    let file_config = FileConfig {
+        max_read_bytes: config
+            .files
+            .max_read_bytes
+            .min(config.workspace.max_read_bytes),
+        max_write_bytes: config
+            .files
+            .max_write_bytes
+            .min(config.workspace.max_write_bytes),
+    };
     registry.register(ReadFile::new(file_config.clone()))?;
     registry.register(WriteFile::new(file_config.clone()))?;
     registry.register(AppendFile::new(file_config.clone()))?;
