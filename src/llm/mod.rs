@@ -116,6 +116,7 @@ impl LlmExecutor for LlmClient {
         options: ChatOptions,
     ) -> Result<ChatResponse, AgentError> {
         let mut attempt = 0;
+        let incident = uuid::Uuid::new_v4();
 
         loop {
             match self
@@ -130,14 +131,36 @@ impl LlmExecutor for LlmClient {
                         attempt,
                         max_retries = self.max_retries,
                         retry_interval_secs = self.retry_interval.as_secs(),
-                        error = %err,
+                        incident = %incident, category = %safe_category(&err),
                         "transient LLM call failed; retrying"
                     );
                     tokio::time::sleep(self.retry_interval).await;
                 }
-                Err(err) => return Err(AgentError::LlmProvider(err.to_string())),
+                Err(err) => {
+                    return Err(AgentError::LlmProvider(format!(
+                        "{} (request {incident})",
+                        safe_category(&err)
+                    )));
+                }
             }
         }
+    }
+}
+
+// Never format genai errors: some variants retain the full serialized request.
+fn safe_category(err: &genai::Error) -> String {
+    match err {
+        genai::Error::HttpError { status, .. }
+        | genai::Error::WebAdapterCall {
+            webc_error: genai::webc::Error::ResponseFailedStatus { status, .. },
+            ..
+        }
+        | genai::Error::WebModelCall {
+            webc_error: genai::webc::Error::ResponseFailedStatus { status, .. },
+            ..
+        } => format!("provider HTTP {}", status.as_u16()),
+        _ if is_transient_llm_error(err) => "provider transport failure".into(),
+        _ => "provider request or response failure".into(),
     }
 }
 
