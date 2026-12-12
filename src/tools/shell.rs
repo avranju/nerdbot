@@ -118,6 +118,47 @@ pub struct ShellExecute {
     config: ShellConfig,
 }
 
+// One extra byte signals truncation. Drain both pipes even after reaching
+// the limit, otherwise a child can block forever on a full pipe.
+async fn bounded_output(
+    cmd: &mut tokio::process::Command,
+    limit: usize,
+) -> std::io::Result<std::process::Output> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    async fn drain(
+        mut pipe: impl tokio::io::AsyncRead + Unpin,
+        remaining: &AtomicUsize,
+    ) -> std::io::Result<Vec<u8>> {
+        use tokio::io::AsyncReadExt;
+        let mut data = Vec::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = pipe.read(&mut buf).await?;
+            if n == 0 {
+                return Ok(data);
+            }
+            let left = remaining
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                    Some(v.saturating_sub(n))
+                })
+                .unwrap();
+            data.extend_from_slice(&buf[..n.min(left)]);
+            tokio::task::yield_now().await;
+        }
+    }
+    let remaining = AtomicUsize::new(limit + 1);
+    let mut child = cmd.stdin(std::process::Stdio::null()).spawn()?;
+    let out = child.stdout.take().unwrap();
+    let err = child.stderr.take().unwrap();
+    let (stdout, stderr, status) =
+        tokio::try_join!(drain(out, &remaining), drain(err, &remaining), child.wait())?;
+    Ok(std::process::Output {
+        stdout,
+        stderr,
+        status,
+    })
+}
+
 impl ShellExecute {
     pub fn new(config: ShellConfig) -> Self {
         Self { config }
@@ -323,7 +364,11 @@ impl ShellExecute {
             .kill_on_drop(true);
 
         // Execute with timeout
-        let output = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await;
+        let output = tokio::time::timeout(
+            Duration::from_secs(timeout_secs),
+            bounded_output(&mut cmd, max_output_bytes),
+        )
+        .await;
 
         let (exit_code, stdout, stderr) = match output {
             Ok(Ok(result)) => {
@@ -398,7 +443,11 @@ impl ShellExecute {
             .kill_on_drop(true);
 
         // Execute with timeout
-        let output = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await;
+        let output = tokio::time::timeout(
+            Duration::from_secs(timeout_secs),
+            bounded_output(&mut cmd, max_output_bytes),
+        )
+        .await;
 
         let (exit_code, stdout, stderr) = match output {
             Ok(Ok(result)) => {
@@ -509,13 +558,15 @@ impl Tool for ShellExecute {
             .get("timeout_seconds")
             .and_then(|v| v.as_u64())
             .unwrap_or(self.config.timeout_secs)
-            .clamp(1, 300);
+            .min(self.config.timeout_secs)
+            .min(300);
 
         let max_output_bytes: usize = args
             .get("max_output_bytes")
             .and_then(|v| v.as_u64())
             .unwrap_or(self.config.max_output_bytes as u64)
-            .clamp(1024, 10_485_760) as usize;
+            .min(self.config.max_output_bytes as u64)
+            .min(10_485_760) as usize;
 
         // Resolve working directory within sandbox
         let sandbox = WorkspaceSandbox::new(
@@ -549,8 +600,11 @@ impl Tool for ShellExecute {
                     .stderr(std::process::Stdio::piped())
                     .kill_on_drop(true);
 
-                let output =
-                    tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await;
+                let output = tokio::time::timeout(
+                    Duration::from_secs(timeout_secs),
+                    bounded_output(&mut cmd, max_output_bytes),
+                )
+                .await;
 
                 let (exit_code, stdout, stderr) = match output {
                     Ok(Ok(result)) => {
