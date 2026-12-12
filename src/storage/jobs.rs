@@ -334,7 +334,27 @@ pub async fn create_job_for_sender(
     })
 }
 
-/// Update a job's execution state after running it.
+/// Completion owns only the status of the specific claim, never scheduling.
+pub async fn finish_run(
+    pool: &SqlitePool,
+    id: &str,
+    status: JobStatus,
+    started: DateTime<chrono::Utc>,
+) -> Result<(), AgentError> {
+    sqlx::query(
+        "UPDATE scheduled_jobs SET last_status=?,updated_at=? WHERE id=? AND last_run_at=?",
+    )
+    .bind(serde_json::json!(status))
+    .bind(chrono::Utc::now().to_rfc3339())
+    .bind(id)
+    .bind(started.to_rfc3339())
+    .execute(pool)
+    .await
+    .map_err(|e| AgentError::Storage(e.to_string()))?;
+    Ok(())
+}
+
+/// Claim an enabled job, advancing its schedule atomically.
 pub async fn update_job_run_state(
     pool: &SqlitePool,
     job_id: &str,
@@ -343,11 +363,11 @@ pub async fn update_job_run_state(
     next_run_at: Option<DateTime<chrono::Utc>>,
     enabled: bool,
 ) -> Result<(), AgentError> {
-    sqlx::query(
+    let result = sqlx::query(
         r#"
         UPDATE scheduled_jobs
         SET last_status = ?1, last_run_at = ?2, next_run_at = ?3, enabled = ?4, updated_at = ?5
-        WHERE id = ?6
+        WHERE id = ?6 AND enabled=1
         "#,
     )
     .bind(serde_json::to_value(&status).unwrap_or(Value::Null))
@@ -360,6 +380,9 @@ pub async fn update_job_run_state(
     .await
     .map_err(|e| AgentError::Storage(format!("Failed to update job run state: {e}")))?;
 
+    if result.rows_affected() == 0 {
+        return Err(AgentError::Scheduler("job no longer active".into()));
+    }
     Ok(())
 }
 
@@ -374,7 +397,7 @@ pub async fn update_job_next_run(
         r#"
         UPDATE scheduled_jobs
         SET next_run_at = ?1, enabled = ?2, updated_at = ?3
-        WHERE id = ?4
+        WHERE id = ?4 AND enabled=1
         "#,
     )
     .bind(next_run_at.map(|t| t.to_rfc3339()))

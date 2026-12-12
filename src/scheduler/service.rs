@@ -162,12 +162,12 @@ impl SchedulerService {
                         let next_run = job.next_run_at.unwrap_or(now);
 
                         if next_run <= now {
-                            let active = match job.owner_channel_id.as_str() {
+                            let channel_enabled = match job.owner_channel_id.as_str() {
                                 "telegram" => config.channels.telegram.enabled,
                                 "zulip" => config.channels.zulip.enabled,
                                 _ => false,
                             };
-                            if !active {
+                            if !channel_enabled {
                                 if let Err(e) =
                                     crate::storage::jobs::disable_job(&pool, &job.id).await
                                 {
@@ -263,14 +263,7 @@ impl SchedulerService {
                                     Err(_) => crate::scheduler::models::JobStatus::Failed,
                                 };
 
-                                if let Err(e) = crate::storage::jobs::update_job_run_state(
-                                    &pool_clone,
-                                    &job_id,
-                                    final_status,
-                                    start_time,
-                                    next_run_at,
-                                    enabled,
-                                )
+if let Err(e)=crate::storage::jobs::finish_run(&pool_clone,&job_id,final_status,start_time)
                                 .await
                                 {
                                     error!(job_id = %job_id, error = %e, "Failed to update final job execution state");
