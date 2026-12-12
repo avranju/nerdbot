@@ -15,6 +15,13 @@ use tracing::{debug, info, warn};
 use super::attachment::{self, AttachmentKind};
 use crate::attachments;
 use crate::error::AgentError;
+fn safe_reason(body: &str) -> &'static str {
+    if body.contains("can't parse entities") || body.contains("can't parse message") {
+        "can't parse entities"
+    } else {
+        "request rejected"
+    }
+}
 
 /// Maximum message length before Telegram rejects it (4096 UTF-8 code points).
 pub const TELEGRAM_MAX_MESSAGE_LENGTH: usize = 4096;
@@ -226,7 +233,10 @@ impl TelegramBot {
     pub fn new_with_base_urls(token: String, base_url: String, file_base_url: String) -> Self {
         Self {
             token,
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("Telegram HTTP client"),
             base_url,
             file_base_url,
         }
@@ -273,31 +283,27 @@ impl TelegramBot {
             )
             .send()
             .await
-            .map_err(|e| AgentError::Telegram(format!("HTTP error during getUpdates: {e}")))?;
+            .map_err(|_| AgentError::Telegram("HTTP error during getUpdates".into()))?;
 
         let status = response.status();
         let body_text = response
             .text()
             .await
-            .map_err(|e| AgentError::Telegram(format!("Failed to read getUpdates body: {e}")))?;
+            .map_err(|_| AgentError::Telegram("Failed to read getUpdates body".into()))?;
 
         if !status.is_success() {
             return Err(AgentError::Telegram(format!(
-                "getUpdates returned HTTP {status}: {body_text}"
+                "getUpdates returned HTTP {status}"
             )));
         }
 
         let api_response: TelegramApiResponse<Vec<Update>> = serde_json::from_str(&body_text)
-            .map_err(|e| {
-                AgentError::Telegram(format!(
-                    "Failed to parse getUpdates response: {e}. Body: {body_text}"
-                ))
-            })?;
+            .map_err(|_| AgentError::Telegram("Failed to parse getUpdates response".into()))?;
 
         if !api_response.ok {
             return Err(AgentError::Telegram(format!(
                 "Telegram API error: {}",
-                api_response.description.as_deref().unwrap_or("unknown")
+                safe_reason(api_response.description.as_deref().unwrap_or_default())
             )));
         }
 
@@ -341,31 +347,28 @@ impl TelegramBot {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| AgentError::Telegram(format!("HTTP error during sendMessage: {e}")))?;
+            .map_err(|_| AgentError::Telegram("HTTP error during sendMessage".into()))?;
 
         let status = response.status();
         let body_text = response
             .text()
             .await
-            .map_err(|e| AgentError::Telegram(format!("Failed to read sendMessage body: {e}")))?;
+            .map_err(|_| AgentError::Telegram("Failed to read sendMessage body".into()))?;
 
         if !status.is_success() {
             return Err(AgentError::Telegram(format!(
-                "sendMessage returned HTTP {status}: {body_text}"
+                "sendMessage returned HTTP {status}: {}",
+                safe_reason(&body_text)
             )));
         }
 
         let api_response: TelegramApiResponse<SentMessage> = serde_json::from_str(&body_text)
-            .map_err(|e| {
-                AgentError::Telegram(format!(
-                    "Failed to parse sendMessage response: {e}. Body: {body_text}"
-                ))
-            })?;
+            .map_err(|_| AgentError::Telegram("Failed to parse sendMessage response".into()))?;
 
         if !api_response.ok {
             return Err(AgentError::Telegram(format!(
                 "Telegram sendMessage failed: {}",
-                api_response.description.as_deref().unwrap_or("unknown")
+                safe_reason(api_response.description.as_deref().unwrap_or_default())
             )));
         }
 
@@ -399,31 +402,27 @@ impl TelegramBot {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| AgentError::Telegram(format!("HTTP error during setMyCommands: {e}")))?;
+            .map_err(|_| AgentError::Telegram("HTTP error during setMyCommands".into()))?;
 
         let status = response.status();
         let body_text = response
             .text()
             .await
-            .map_err(|e| AgentError::Telegram(format!("Failed to read setMyCommands body: {e}")))?;
+            .map_err(|_| AgentError::Telegram("Failed to read setMyCommands body".into()))?;
 
         if !status.is_success() {
             return Err(AgentError::Telegram(format!(
-                "setMyCommands returned HTTP {status}: {body_text}"
+                "setMyCommands returned HTTP {status}"
             )));
         }
 
-        let api_response: TelegramApiResponse<bool> =
-            serde_json::from_str(&body_text).map_err(|e| {
-                AgentError::Telegram(format!(
-                    "Failed to parse setMyCommands response: {e}. Body: {body_text}"
-                ))
-            })?;
+        let api_response: TelegramApiResponse<bool> = serde_json::from_str(&body_text)
+            .map_err(|_| AgentError::Telegram("Failed to parse setMyCommands response".into()))?;
 
         if !api_response.ok {
             return Err(AgentError::Telegram(format!(
                 "Telegram setMyCommands failed: {}",
-                api_response.description.as_deref().unwrap_or("unknown")
+                safe_reason(api_response.description.as_deref().unwrap_or_default())
             )));
         }
 
@@ -456,31 +455,27 @@ impl TelegramBot {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| AgentError::Telegram(format!("HTTP error during setWebhook: {e}")))?;
+            .map_err(|_| AgentError::Telegram("HTTP error during setWebhook".into()))?;
 
         let status = response.status();
         let body_text = response
             .text()
             .await
-            .map_err(|e| AgentError::Telegram(format!("Failed to read setWebhook body: {e}")))?;
+            .map_err(|_| AgentError::Telegram("Failed to read setWebhook body".into()))?;
 
         if !status.is_success() {
             return Err(AgentError::Telegram(format!(
-                "setWebhook returned HTTP {status}: {body_text}"
+                "setWebhook returned HTTP {status}"
             )));
         }
 
-        let api_response: TelegramApiResponse<bool> =
-            serde_json::from_str(&body_text).map_err(|e| {
-                AgentError::Telegram(format!(
-                    "Failed to parse setWebhook response: {e}. Body: {body_text}"
-                ))
-            })?;
+        let api_response: TelegramApiResponse<bool> = serde_json::from_str(&body_text)
+            .map_err(|_| AgentError::Telegram("Failed to parse setWebhook response".into()))?;
 
         if !api_response.ok {
             return Err(AgentError::Telegram(format!(
                 "Telegram setWebhook failed: {}",
-                api_response.description.as_deref().unwrap_or("unknown")
+                safe_reason(api_response.description.as_deref().unwrap_or_default())
             )));
         }
 
@@ -502,30 +497,27 @@ impl TelegramBot {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| AgentError::Telegram(format!("HTTP error during sendChatAction: {e}")))?;
+            .map_err(|_| AgentError::Telegram("HTTP error during sendChatAction".into()))?;
 
         let status = response.status();
-        let body_text = response.text().await.map_err(|e| {
-            AgentError::Telegram(format!("Failed to read sendChatAction body: {e}"))
-        })?;
+        let body_text = response
+            .text()
+            .await
+            .map_err(|_| AgentError::Telegram("Failed to read sendChatAction body".into()))?;
 
         if !status.is_success() {
             return Err(AgentError::Telegram(format!(
-                "sendChatAction returned HTTP {status}: {body_text}"
+                "sendChatAction returned HTTP {status}"
             )));
         }
 
-        let api_response: TelegramApiResponse<bool> =
-            serde_json::from_str(&body_text).map_err(|e| {
-                AgentError::Telegram(format!(
-                    "Failed to parse sendChatAction response: {e}. Body: {body_text}"
-                ))
-            })?;
+        let api_response: TelegramApiResponse<bool> = serde_json::from_str(&body_text)
+            .map_err(|_| AgentError::Telegram("Failed to parse sendChatAction response".into()))?;
 
         if !api_response.ok {
             return Err(AgentError::Telegram(format!(
                 "Telegram sendChatAction failed: {}",
-                api_response.description.as_deref().unwrap_or("unknown")
+                safe_reason(api_response.description.as_deref().unwrap_or_default())
             )));
         }
 
@@ -544,32 +536,25 @@ impl TelegramBot {
             .json(&serde_json::json!({ "drop_pending_updates": false }))
             .send()
             .await
-            .map_err(|e| AgentError::Telegram(format!("HTTP error during deleteWebhook: {e}")))?;
+            .map_err(|_| AgentError::Telegram("HTTP error during deleteWebhook".into()))?;
 
         let status = response.status();
         let body_text = response
             .text()
             .await
-            .map_err(|e| AgentError::Telegram(format!("Failed to read deleteWebhook body: {e}")))?;
+            .map_err(|_| AgentError::Telegram("Failed to read deleteWebhook body".into()))?;
 
         if !status.is_success() {
             return Err(AgentError::Telegram(format!(
-                "deleteWebhook returned HTTP {status}: {body_text}"
+                "deleteWebhook returned HTTP {status}"
             )));
         }
 
         let api_response: TelegramApiResponse<serde_json::Value> = serde_json::from_str(&body_text)
-            .map_err(|e| {
-                AgentError::Telegram(format!(
-                    "Failed to parse deleteWebhook response: {e}. Body: {body_text}"
-                ))
-            })?;
+            .map_err(|_| AgentError::Telegram("Failed to parse deleteWebhook response".into()))?;
 
         if !api_response.ok {
-            warn!(
-                "deleteWebhook returned not-ok (may already be unset): {:?}",
-                api_response.description
-            );
+            warn!("deleteWebhook returned not-ok");
         } else {
             info!("Telegram webhook deleted, long polling ready");
         }
@@ -588,31 +573,27 @@ impl TelegramBot {
             .post(&url)
             .send()
             .await
-            .map_err(|e| AgentError::Telegram(format!("HTTP error during getMe: {e}")))?;
+            .map_err(|_| AgentError::Telegram("HTTP error during getMe".into()))?;
 
         let status = response.status();
         let body_text = response
             .text()
             .await
-            .map_err(|e| AgentError::Telegram(format!("Failed to read getMe body: {e}")))?;
+            .map_err(|_| AgentError::Telegram("Failed to read getMe body".into()))?;
 
         if !status.is_success() {
             return Err(AgentError::Telegram(format!(
-                "getMe returned HTTP {status}: {body_text}"
+                "getMe returned HTTP {status}"
             )));
         }
 
-        let api_response: TelegramApiResponse<User> =
-            serde_json::from_str(&body_text).map_err(|e| {
-                AgentError::Telegram(format!(
-                    "Failed to parse getMe response: {e}. Body: {body_text}"
-                ))
-            })?;
+        let api_response: TelegramApiResponse<User> = serde_json::from_str(&body_text)
+            .map_err(|_| AgentError::Telegram("Failed to parse getMe response".into()))?;
 
         if !api_response.ok {
             return Err(AgentError::Telegram(format!(
                 "Invalid bot token or Telegram API error: {}",
-                api_response.description.as_deref().unwrap_or("unknown")
+                safe_reason(api_response.description.as_deref().unwrap_or_default())
             )));
         }
 
@@ -644,31 +625,28 @@ impl TelegramBot {
                 serde_json::to_string(&serde_json::json!({
                     "file_id": file_id,
                 }))
-                .map_err(|e| {
-                    AgentError::Telegram(format!("Failed to serialize getFile request: {e}"))
-                })?,
+                .map_err(|_| AgentError::Telegram("Failed to serialize getFile request".into()))?,
             )
             .send()
             .await
-            .map_err(|e| AgentError::Telegram(format!("HTTP error during getFile: {e}")))?;
+            .map_err(|_| AgentError::Telegram("HTTP error during getFile".into()))?;
 
         let status = response.status();
         if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
             return Err(AgentError::Telegram(format!(
-                "getFile returned HTTP {status}: {body}"
+                "getFile returned HTTP {status}"
             )));
         }
 
         let wrapper: TelegramGetFileWrapper = response
             .json()
             .await
-            .map_err(|e| AgentError::Telegram(format!("Failed to parse getFile response: {e}")))?;
+            .map_err(|_| AgentError::Telegram("Failed to parse getFile response".into()))?;
 
         if !wrapper.ok {
             return Err(AgentError::Telegram(format!(
                 "getFile failed: {}",
-                wrapper.description.as_deref().unwrap_or("unknown")
+                safe_reason(wrapper.description.as_deref().unwrap_or_default())
             )));
         }
 
@@ -1036,10 +1014,12 @@ impl TelegramBot {
             max_bytes, "downloading Telegram file via path"
         );
 
-        let response =
-            self.http.get(&url).send().await.map_err(|e| {
-                AgentError::Telegram(format!("HTTP error during file download: {e}"))
-            })?;
+        let response = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .map_err(|_| AgentError::Telegram("HTTP error during file download".into()))?;
 
         let status = response.status();
         if !status.is_success() {
@@ -1063,7 +1043,7 @@ impl TelegramBot {
         let mut stream = response.bytes_stream();
         while let Some(chunk_result) = stream.next().await {
             let chunk = chunk_result
-                .map_err(|e| AgentError::Telegram(format!("Failed to read file chunk: {e}")))?;
+                .map_err(|_| AgentError::Telegram("Failed to read file chunk".into()))?;
 
             if collected.len() + chunk.len() > max_bytes {
                 return Err(AgentError::Telegram(format!(

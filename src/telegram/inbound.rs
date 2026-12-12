@@ -66,19 +66,17 @@ pub async fn build_inbound_message(
                     extracted_text: processed.extracted_text,
                 });
             }
-            Err(e) => {
-                warn!(chat_id = msg.chat.id, error = %e, "failed to process photo attachment");
+            Err(_) => {
+                warn!(chat_id = msg.chat.id, "failed to process photo attachment");
                 attachment_infos.push(AttachmentInfo {
                     display_name: "photo".to_string(),
                     mime_type: "image/jpeg".to_string(),
                     size_bytes,
                     downloaded: false,
-                    persistence_marker: format!("[Attachment processing failed: photo, {e}]"),
+                    persistence_marker: "[Attachment processing failed]".into(),
                     extracted_text: None,
                 });
-                attachment_parts.push(ContentPart::Text(format!(
-                    "⚠️ Failed to process photo: {e}"
-                )));
+                attachment_parts.push(ContentPart::Text("⚠️ Failed to process attachment".into()));
             }
         }
     }
@@ -158,8 +156,11 @@ pub async fn build_inbound_message(
                         extracted_text: processed.extracted_text,
                     });
                 }
-                Err(e) => {
-                    warn!(chat_id = msg.chat.id, error = %e, "failed to process document attachment");
+                Err(_) => {
+                    warn!(
+                        chat_id = msg.chat.id,
+                        "failed to process document attachment"
+                    );
                     let display_name =
                         attachment::sanitize_filename(filename.unwrap_or("document"));
                     attachment_infos.push(AttachmentInfo {
@@ -167,14 +168,11 @@ pub async fn build_inbound_message(
                         mime_type: mime.unwrap_or("application/octet-stream").to_string(),
                         size_bytes,
                         downloaded: false,
-                        persistence_marker: format!(
-                            "[Attachment processing failed: {display_name}, {e}]"
-                        ),
+                        persistence_marker: "[Attachment processing failed]".into(),
                         extracted_text: None,
                     });
-                    attachment_parts.push(ContentPart::Text(format!(
-                        "⚠️ Failed to process document: {e}"
-                    )));
+                    attachment_parts
+                        .push(ContentPart::Text("⚠️ Failed to process attachment".into()));
                 }
             }
         }
