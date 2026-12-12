@@ -104,13 +104,18 @@ impl Tool for SendUserMessage {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
-        if !ctx.access_policy.is_allowed(
-            &address,
-            &ctx.run_mode
-                .sender()
-                .cloned()
-                .unwrap_or_else(|| crate::channel::SenderIdentity::new("unknown", None)),
-        ) {
+        if ctx
+            .run_mode
+            .address()
+            .is_none_or(|source| source.channel_id != address.channel_id)
+            || !ctx.access_policy.is_allowed(
+                &address,
+                &ctx.run_mode
+                    .sender()
+                    .cloned()
+                    .unwrap_or_else(|| crate::channel::SenderIdentity::new("unknown", None)),
+            )
+        {
             return Err(AgentError::PermissionDenied);
         }
 
