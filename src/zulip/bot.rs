@@ -722,9 +722,8 @@ impl ZulipBot {
 
         let status = res.status();
         if !status.is_success() {
-            let body = res.text().await.unwrap_or_default();
             return Err(AgentError::Zulip(format!(
-                "File download failed: HTTP {status}: {body}"
+                "File download failed: HTTP {status}"
             )));
         }
 

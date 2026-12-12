@@ -40,7 +40,15 @@ pub async fn process_inbound_attachments(
     max_bytes: usize,
     max_chars: usize,
 ) -> Result<(String, Vec<ContentPart>, Vec<AttachmentInfo>), AgentError> {
-    let mut clean_text = raw_content.to_string();
+    let clean_text = UPLOAD_REGEX
+        .replace_all(raw_content, |cap: &regex::Captures| {
+            format!("[Attachment: {}]", sanitize_filename(&cap[1]))
+        })
+        .into_owned();
+    let mut seen = std::collections::HashSet::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut remaining = max_bytes;
+    let mut retained = max_bytes;
     let mut attachment_parts = Vec::new();
     let mut attachment_infos = Vec::new();
 
@@ -57,13 +65,23 @@ pub async fn process_inbound_attachments(
         // Sanitize filename (strip path separators, null bytes)
         let sanitized_filename = sanitize_filename(&filename);
 
-        // Always clean the text by replacing the markdown link with a safe reference
-        let original_md = format!("[{filename}]({path})");
-        let replacement = format!("[Attachment: {sanitized_filename}]");
-        clean_text = clean_text.replace(&original_md, &replacement);
-
-        // 1. Download attachment bytes (bounded by max_bytes)
-        let bytes = match bot.download_file(&path, max_bytes).await {
+        if seen.len() >= 4
+            || remaining == 0
+            || retained == 0
+            || tokio::time::Instant::now() >= deadline
+        {
+            break;
+        }
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let Ok(download) =
+            tokio::time::timeout_at(deadline, bot.download_file(&path, remaining.min(retained)))
+                .await
+        else {
+            break;
+        };
+        let bytes = match download {
             Ok(b) => b,
             Err(e) => {
                 warn!(
@@ -79,10 +97,13 @@ pub async fn process_inbound_attachments(
                     persistence_marker: path.clone(),
                     extracted_text: None,
                 });
-                continue;
+                break;
             }
         };
+        remaining -= bytes.len();
         let size_bytes = bytes.len() as u64;
+        let max_bytes = retained;
+        retained -= bytes.len();
 
         if bytes.len() > max_bytes {
             warn!(
@@ -184,6 +205,7 @@ pub async fn process_inbound_attachments(
                         continue;
                     }
 
+                    retained = max_bytes - converted.bytes.len();
                     let base64_data = base64::Engine::encode(
                         &base64::engine::general_purpose::STANDARD,
                         &converted.bytes,
