@@ -26,7 +26,21 @@ impl Database {
             .await
             .map_err(|e| AgentError::Storage(format!("Failed to connect to database: {e}")))?;
 
-        info!(db_path = %path.display(), "connected to SQLite database");
+        let version = sqlx::query_scalar::<_, String>("SELECT sqlite_version()")
+            .fetch_one(&pool)
+            .await
+            .map_err(|e| AgentError::Storage(e.to_string()))?;
+        if version
+            .split('.')
+            .take(2)
+            .filter_map(|s| s.parse::<u32>().ok())
+            .collect::<Vec<_>>()
+            .as_slice()
+            < &[3, 54]
+        {
+            return Err(AgentError::Storage("SQLite >= 3.54 required".into()));
+        }
+        info!(sqlite_version=%version, db_path = %path.display(), "connected to SQLite database");
         Ok(Self { pool })
     }
 
