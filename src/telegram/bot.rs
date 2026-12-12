@@ -804,7 +804,14 @@ impl TelegramBot {
 
                 if is_heic {
                     // Convert HEIC to JPEG in memory
-                    match attachments::convert_heic_to_jpeg(&data, sanitized_name.as_deref()) {
+                    let original_len = data.len();
+                    match attachments::convert_bounded(
+                        data,
+                        sanitized_name.clone(),
+                        max_attachment_bytes,
+                    )
+                    .await
+                    {
                         Ok(converted) => {
                             // Verify converted JPEG doesn't exceed the limit
                             if converted.bytes.len() > max_attachment_bytes {
@@ -869,7 +876,7 @@ impl TelegramBot {
                                 extracted_text: None,
                                 output_mime_type: "image/heic".to_string(),
                                 output_filename: sanitized_name,
-                                output_size_bytes: data.len() as u64,
+                                output_size_bytes: original_len as u64,
                             });
                         }
                     }

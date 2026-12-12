@@ -135,7 +135,63 @@ pub fn convert_heic_to_jpeg(
     data: &[u8],
     original_filename: Option<&str>,
 ) -> Result<ConvertedHeicImage, String> {
+    convert_limited(data, original_filename, 5 * 1024 * 1024)
+}
+
+pub async fn convert_bounded(
+    data: Vec<u8>,
+    filename: Option<String>,
+    limit: usize,
+) -> Result<ConvertedHeicImage, String> {
+    static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = WORKERS.acquire().await.map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        convert_limited(&data, filename.as_deref(), limit)
+    })
+    .await
+    .map_err(|_| "HEIC worker failed".to_owned())?
+}
+
+struct LimitedJpeg(Vec<u8>, usize);
+impl std::io::Write for LimitedJpeg {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if data.len() > self.1 - self.0.len() {
+            return Err(std::io::Error::other("JPEG output exceeds limit"));
+        }
+        self.0.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn convert_limited(
+    data: &[u8],
+    original_filename: Option<&str>,
+    limit: usize,
+) -> Result<ConvertedHeicImage, String> {
     ensure_hooks_registered()?;
+    // Validate both coded and displayed sizes before allocating pixels.
+    {
+        let context = libheif_rs::HeifContext::read_from_bytes(data).map_err(|e| e.to_string())?;
+        let handle = context.primary_image_handle().map_err(|e| e.to_string())?;
+        for (w, h) in [
+            (handle.width(), handle.height()),
+            (handle.ispe_width() as u32, handle.ispe_height() as u32),
+        ] {
+            let pixels = u64::from(w) * u64::from(h);
+            if pixels == 0
+                || w > 16384
+                || h > 16384
+                || pixels > 16_000_000
+                || pixels > limit.saturating_mul(4) as u64
+            {
+                return Err("image exceeds decoded pixel budget".into());
+            }
+        }
+    }
 
     // Decode HEIC/HEIF using the image crate (hooks registered by libheif-rs)
     let img = image::load_from_memory(data)
@@ -145,7 +201,7 @@ pub fn convert_heic_to_jpeg(
     let rgb_image = img.to_rgb8();
 
     // Encode as JPEG
-    let mut jpeg_output = Vec::new();
+    let mut jpeg_output = LimitedJpeg(Vec::new(), limit);
     let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_output, 90);
     encoder
         .encode(
@@ -157,7 +213,7 @@ pub fn convert_heic_to_jpeg(
         .map_err(|e| format!("Failed to encode JPEG: {e}"))?;
 
     Ok(ConvertedHeicImage {
-        bytes: jpeg_output,
+        bytes: jpeg_output.0,
         mime_type: "image/jpeg".to_string(),
         filename: jpeg_filename_for(original_filename),
     })

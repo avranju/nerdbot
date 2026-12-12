@@ -180,7 +180,9 @@ pub async fn process_inbound_attachments(
             });
         } else if is_heic {
             // Convert HEIC/HEIF to JPEG in memory
-            match attachments::convert_heic_to_jpeg(&bytes, Some(&sanitized_filename)) {
+            match attachments::convert_bounded(bytes, Some(sanitized_filename.clone()), max_bytes)
+                .await
+            {
                 Ok(converted) => {
                     // Verify converted JPEG doesn't exceed the limit
                     if converted.bytes.len() > max_bytes {
