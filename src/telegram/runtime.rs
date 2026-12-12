@@ -142,30 +142,34 @@ where
             break;
         }
         tokio::select! {
-                biased;
-                _=async {let _=shutdown.wait_for(|closed|*closed).await;}, if !stopping=>stopping=true,
-                Some(result)=handlers.join_next_with_id(), if !handlers.is_empty()=>{
-                    let id=match result {Ok((id,_))=>id,Err(error)=>{error!(%error,"Telegram handler failed");error.id()}};
-                    active.remove(&id);
-                }
-                res=updates.poll(), if !stopping && pending.len()<32=>{
-                    match res {
-                        Ok(Some(update))=>{if update.message.is_some(){pending.push_back(update);}}
-                            Ok(None) => {
-                                continue;
-                            }
-                            Err(e) => {
-                                error!(error = %e, "Telegram update polling failed, retrying in 5s");
-        tokio::select! {
-                                    _ = async { let _ = shutdown.wait_for(|closed| *closed).await; } => stopping=true,
-                                    _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
-                                    _ = tokio::signal::ctrl_c() => stopping=true,
-                                }
-                            }
+            biased;
+            _ = async { let _ = shutdown.wait_for(|closed| *closed).await; }, if !stopping => stopping = true,
+            Some(result) = handlers.join_next_with_id(), if !handlers.is_empty() => {
+                let id = match result {
+                    Ok((id, _)) => id,
+                    Err(error) => {
+                        error!(%error, "Telegram handler failed");
+                        error.id()
+                    }
+                };
+                active.remove(&id);
+            }
+            res = updates.poll(), if !stopping && pending.len() < 32 => {
+                match res {
+                    Ok(Some(update)) if update.message.is_some() => pending.push_back(update),
+                    Ok(_) => continue,
+                    Err(error) => {
+                        error!(%error, "Telegram polling failed, retrying in 5s");
+                        tokio::select! {
+                            _ = shutdown.wait_for(|closed| *closed) => stopping = true,
+                            _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+                            _ = tokio::signal::ctrl_c() => stopping = true,
                         }
                     }
-                    _ = tokio::signal::ctrl_c(), if !stopping=>stopping=true,
                 }
+            }
+            _ = tokio::signal::ctrl_c(), if !stopping => stopping = true,
+        }
     }
     Ok(())
 }
@@ -285,16 +289,16 @@ mod tests {
     use crate::llm::fake::FakeProvider;
     use crate::tools::registry::ToolRegistry;
 
-    struct OneUpdate(Option<Update>);
+    struct TestUpdates(std::collections::VecDeque<Update>);
 
     #[async_trait::async_trait]
-    impl TelegramUpdate for OneUpdate {
+    impl TelegramUpdate for TestUpdates {
         async fn init(&mut self) -> Result<(), AgentError> {
             Ok(())
         }
 
         async fn poll(&mut self) -> Result<Option<Update>, AgentError> {
-            match self.0.take() {
+            match self.0.pop_front() {
                 Some(update) => Ok(Some(update)),
                 None => std::future::pending().await,
             }
@@ -306,6 +310,8 @@ mod tests {
         entered: tokio::sync::Notify,
         release: tokio::sync::Notify,
         completed: AtomicBool,
+        other_chat: tokio::sync::Notify,
+        replies: std::sync::atomic::AtomicUsize,
     }
 
     #[async_trait::async_trait]
@@ -316,9 +322,16 @@ mod tests {
 
         async fn send_message(
             &self,
-            _: &ConversationAddress,
+            address: &ConversationAddress,
             _: OutboundMessage,
         ) -> Result<(), AgentError> {
+            if address.conversation_id == "456" {
+                self.other_chat.notify_one();
+                return Ok(());
+            }
+            if self.replies.fetch_add(1, Ordering::SeqCst) > 0 {
+                return Ok(());
+            }
             self.entered.notify_one();
             self.release.notified().await;
             self.completed.store(true, Ordering::SeqCst);
@@ -361,15 +374,17 @@ mod tests {
             scheduler_notifier: None,
             compaction_service: compaction,
         }));
-        let update = serde_json::from_value(serde_json::json!({
-            "update_id": 1,
-            "message": {"message_id": 1, "chat": {"id": 123, "type": "private"},
-                "from": {"id": 456, "is_bot": false, "first_name": "tester"}, "text": "/help"}
-        }))
-        .unwrap();
+        let update = |id, chat| {
+            serde_json::from_value(serde_json::json!({
+                "update_id": id,
+                "message": {"message_id": id, "chat": {"id": chat, "type": "private"},
+                    "from": {"id": 456, "is_bot": false, "first_name": "tester"}, "text": "/help"}
+            }))
+            .unwrap()
+        };
         let (shutdown, receiver) = watch::channel(false);
         let task = tokio::spawn(run_update_loop(
-            OneUpdate(Some(update)),
+            TestUpdates([update(1, 123), update(2, 123), update(3, 456)].into()),
             Arc::new(TelegramBot::new("unused-test-token".into())),
             handler,
             config.channels.telegram,
@@ -378,6 +393,13 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), reply.entered.notified())
             .await
             .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            reply.other_chat.notified(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.replies.load(Ordering::SeqCst), 1);
         shutdown.send_replace(true);
         tokio::task::yield_now().await;
         assert!(
@@ -391,5 +413,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(reply.completed.load(Ordering::SeqCst));
+        assert_eq!(reply.replies.load(Ordering::SeqCst), 2);
     }
 }

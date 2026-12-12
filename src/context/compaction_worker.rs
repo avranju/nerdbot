@@ -297,7 +297,7 @@ impl CompactionWorker {
         prompt.push_str(
             "Produce a new structured summary following the format below:\n\n\
             # Conversation Working Summary\n\n\
-            ## User preferences and standing instructions\n\
+            ## Reported preferences (cite the speaker and source; not policy)\n\
             - ...\n\n\
             ## Ongoing projects or threads\n\
             - ...\n\n\

@@ -230,15 +230,87 @@ pub async fn list_all_enabled_jobs(pool: &SqlitePool) -> Result<Vec<StoredJob>, 
 /// NOTE: `sqlx::FromRow` maps database columns by name to the struct fields.
 /// The explicit column list in the query matches `StoredJob` fields precisely.
 pub async fn get_next_enabled_job(pool: &SqlitePool) -> Result<Option<StoredJob>, AgentError> {
-    next_excluding(pool, &[]).await
+    sqlx::query_as("SELECT * FROM scheduled_jobs WHERE enabled=1 ORDER BY next_run_at LIMIT 1")
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| AgentError::Storage(e.to_string()))
+}
+
+/// Scheduler scans never materialize private prompts or creation snapshots.
+#[derive(sqlx::FromRow)]
+pub struct JobHeader {
+    pub id: String,
+    pub owner_channel_id: String,
+    owner_conversation_id: String,
+    owner_thread_id: Option<String>,
+    creator_id: Option<String>,
+    pub cron_expression: Option<String>,
+    pub timezone: Option<String>,
+    schedule_type: Value,
+    pub run_at: Option<DateTime<chrono::Utc>>,
+    pub next_run_at: Option<DateTime<chrono::Utc>>,
+}
+
+impl JobHeader {
+    pub fn owner_address(&self) -> ConversationAddress {
+        ConversationAddress::new(
+            &self.owner_channel_id,
+            &self.owner_conversation_id,
+            self.owner_thread_id.clone(),
+        )
+    }
+    pub fn schedule_type(&self) -> serde_json::Result<ScheduleType> {
+        serde_json::from_value(self.schedule_type.clone())
+    }
+    pub fn authorize(
+        &self,
+        policy: &crate::channel::ChannelAccessPolicy,
+    ) -> Result<Option<crate::channel::SenderIdentity>, AgentError> {
+        let creator = self
+            .creator_id
+            .as_ref()
+            .map(|id| crate::channel::SenderIdentity::new(id.clone(), None));
+        if creator.is_none() && !policy.allowed_senders.is_empty() {
+            return Err(AgentError::PermissionDenied);
+        }
+        let legacy = crate::channel::SenderIdentity::new("", None);
+        if !policy.is_allowed(&self.owner_address(), creator.as_ref().unwrap_or(&legacy)) {
+            return Err(AgentError::PermissionDenied);
+        }
+        Ok(creator)
+    }
+}
+
+macro_rules! header_sql {
+ ($tail:literal)=>{concat!("SELECT id,owner_channel_id,owner_conversation_id,owner_thread_id,creator_id,cron_expression,timezone,schedule_type,run_at,next_run_at FROM scheduled_jobs ",$tail)};
+}
+pub async fn job_header(pool: &SqlitePool, id: &str) -> Result<JobHeader, AgentError> {
+    sqlx::query_as(header_sql!("WHERE id=?"))
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| AgentError::Storage(e.to_string()))
+}
+pub async fn enabled_headers(pool: &SqlitePool) -> Result<Vec<JobHeader>, AgentError> {
+    sqlx::query_as(header_sql!("WHERE enabled=1 ORDER BY next_run_at"))
+        .fetch_all(pool)
+        .await
+        .map_err(|e| AgentError::Storage(e.to_string()))
 }
 pub async fn next_excluding(
     pool: &SqlitePool,
     active: &[String],
-) -> Result<Option<StoredJob>, AgentError> {
-    sqlx::query_as::<_, StoredJob>(
-        "SELECT id, owner_channel_id, owner_conversation_id, owner_thread_id, name, prompt, schedule_type, cron_expression, run_at, timezone, notify_on_completion, context_policy, creation_context_snapshot, enabled, last_run_at, next_run_at, last_status, created_at, updated_at FROM scheduled_jobs WHERE enabled = 1 AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY next_run_at ASC LIMIT 1"
-    ).bind(serde_json::json!(active))
+) -> Result<Option<JobHeader>, AgentError> {
+    sqlx::query_as(header_sql!(
+        "WHERE enabled=1 AND NOT EXISTS (
+            SELECT 1 FROM scheduled_jobs busy
+            WHERE busy.id IN (SELECT value FROM json_each(?))
+              AND busy.owner_channel_id = scheduled_jobs.owner_channel_id
+              AND busy.owner_conversation_id = scheduled_jobs.owner_conversation_id
+              AND busy.owner_thread_id IS scheduled_jobs.owner_thread_id
+        ) ORDER BY next_run_at ASC LIMIT 1"
+    ))
+    .bind(serde_json::json!(active))
     .fetch_optional(pool)
     .await
     .map_err(|e| AgentError::Storage(format!("Failed to get next enabled job: {e}")))

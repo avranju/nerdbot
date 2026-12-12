@@ -18,6 +18,8 @@ use crate::error::AgentError;
 fn safe_reason(body: &str) -> &'static str {
     if body.contains("can't parse entities") || body.contains("can't parse message") {
         "can't parse entities"
+    } else if body.starts_with("Bad Request") {
+        "Bad Request"
     } else {
         "request rejected"
     }

@@ -155,7 +155,12 @@ pub fn render_human(response: &DiagnosticsResponse) -> String {
             if let Some(ref specs) = tool_spec.specs {
                 output.push_str(&format!(
                     "\n\n--- Registered Tools Specs ---\n{}",
-                    serde_json::to_string_pretty(specs).unwrap_or_default()
+                    serde_json::to_string_pretty(specs)
+                        .unwrap_or_default()
+                        .split('\n')
+                        .map(field)
+                        .collect::<Vec<_>>()
+                        .join("\n")
                 ));
             }
 

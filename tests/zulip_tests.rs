@@ -580,6 +580,18 @@ fn test_resolve_stream_address() {
     let address = resolve_zulip_address(&msg, "bot@test.com");
     assert_eq!(address.channel_id, "zulip");
     assert_eq!(address.conversation_id, "stream:42");
+    let mut renamed = msg.clone();
+    renamed.display_recipient = ZulipDisplayRecipient::Stream("renamed".into());
+    assert_eq!(
+        address,
+        nerdbot::zulip::update::resolve_zulip_address(&renamed, "bot@example.org")
+    );
+    renamed.display_recipient = msg.display_recipient.clone();
+    renamed.stream_id = Some(43);
+    assert_ne!(
+        address,
+        nerdbot::zulip::update::resolve_zulip_address(&renamed, "bot@example.org")
+    );
     assert_eq!(address.thread_id, Some("deployment".into()));
 }
 

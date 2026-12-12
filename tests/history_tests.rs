@@ -173,6 +173,212 @@ async fn session(pool: &SqlitePool) -> String {
         .id
 }
 
+#[tokio::test]
+async fn history_page_applies_cursor_before_limit_and_never_splits_tied_order() {
+    let pool = pool().await;
+    let session = storage::sessions::create_session(&pool, &ConversationAddress::telegram_chat(1))
+        .await
+        .unwrap();
+    sqlx::query("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1500)
+ INSERT INTO messages(id,chat_session_id,role,content,created_at)
+ SELECT printf('row-%d',n),?,json_quote('user'),printf('entry %d',n),'2026-01-01T00:00:00Z' FROM seq")
+ .bind(&session.id).execute(&pool).await.unwrap();
+    for (oldest, expected) in [(true, "row-1403"), (false, "row-1500")] {
+        let rows = messages::history_page(&pool, &session.id, Some("row-1400"), oldest, 3)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, expected);
+    }
+    let tail = messages::history_page(&pool, &session.id, Some("row-1499"), false, 512)
+        .await
+        .unwrap();
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail[0].id, "row-1500");
+}
+
+#[tokio::test]
+async fn delivery_claims_are_atomic_scoped_and_durable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let db = storage::Database::new(path.clone()).await.unwrap();
+    db.init().await.unwrap();
+    let h = handler(db.pool().clone(), Arc::new(FakeProvider::new(vec![])), 1);
+    let (a, b) = tokio::join!(
+        h.claim_delivery("telegram", "bot", 42),
+        h.claim_delivery("telegram", "bot", 42)
+    );
+    assert_ne!(a.unwrap(), b.unwrap());
+    assert!(h.claim_delivery("telegram", "other", 42).await.unwrap());
+    assert!(h.claim_delivery("zulip", "bot", 42).await.unwrap());
+    db.pool().close().await;
+    let db = storage::Database::new(path).await.unwrap();
+    let restarted = handler(db.pool().clone(), Arc::new(FakeProvider::new(vec![])), 1);
+    assert!(
+        !restarted
+            .claim_delivery("telegram", "bot", 42)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn summary_is_only_untrusted_history_and_jobs_reauthorize_creator() {
+    use nerdbot::scheduler::{
+        models::{JobContextPolicy, ScheduleType},
+        runner::{RunScheduledJobInput, run_scheduled_job},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test.db");
+    let db = storage::Database::new(file.clone()).await.unwrap();
+    db.init().await.unwrap();
+    let address = ConversationAddress::telegram_chat(1);
+    let session = storage::sessions::create_session(db.pool(), &address)
+        .await
+        .unwrap();
+    let row = messages::create_message(db.pool(), &session.id, &ChatMessage::user("old"), None)
+        .await
+        .unwrap();
+    let summary = nerdbot::context::summaries::ContextSummary::new(
+        session.id.clone(),
+        "historical-marker".into(),
+        row.id.clone(),
+    );
+    storage::summaries::create_summary(db.pool(), &summary)
+        .await
+        .unwrap();
+    let job = storage::jobs::create_job_for_sender(
+        db.pool(),
+        storage::jobs::CreateJobInput {
+            owner_address: address,
+            name: "test".into(),
+            prompt: "job".into(),
+            schedule_type: ScheduleType::OneShot,
+            cron_expression: None,
+            run_at: None,
+            timezone: None,
+            notify_on_completion: false,
+            context_policy: JobContextPolicy::IncludeChatSummary,
+            creation_context_snapshot: None,
+            next_run_at: None,
+        },
+        Some("creator"),
+    )
+    .await
+    .unwrap();
+    db.pool().close().await;
+    let db = storage::Database::new(file).await.unwrap();
+    let pool = db.pool().clone();
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeResponse::final_text("answer"),
+        FakeResponse::final_text("answer"),
+    ]));
+    let run = |sender: &str| RunScheduledJobInput {
+        pool: pool.clone(),
+        llm: provider.clone(),
+        registry: Arc::new(ToolRegistry::new()),
+        channel_registry: Arc::new(ChannelRegistry::new(vec![])),
+        loop_config: Default::default(),
+        personality: "policy".into(),
+        workspace_root: dir.path().into(),
+        access_policy: nerdbot::channel::ChannelAccessPolicy {
+            allowed_senders: vec![sender.to_owned()],
+            ..Default::default()
+        },
+        timezone: "UTC".into(),
+    };
+    assert!(matches!(
+        run_scheduled_job(run("another"), &job.id).await,
+        Err(AgentError::PermissionDenied)
+    ));
+    assert_eq!(provider.call_count(), 0);
+    assert!(
+        messages::history_page(&pool, &session.id, Some(&row.id), false, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for scheduled in [true, false] {
+        if scheduled {
+            run_scheduled_job(run("creator"), &job.id).await.unwrap();
+        } else {
+            turn(&handler(pool.clone(), provider.clone(), 1), "new")
+                .await
+                .unwrap();
+        }
+        let request = provider.last_request().unwrap();
+        let summary = request
+            .messages
+            .iter()
+            .find(|m| {
+                m.content
+                    .joined_texts()
+                    .unwrap_or_default()
+                    .contains("historical-marker")
+            })
+            .unwrap();
+        assert_eq!(summary.role, ChatRole::User);
+    }
+}
+
+#[tokio::test]
+async fn batch_budget_omits_whole_results_in_both_live_and_saved_history() {
+    let pool = pool().await;
+    let calls = (0..4)
+        .map(|n| {
+            let mut c = call(&format!("call-{n}"), "echo");
+            c.fn_arguments = json!({"text":"x".repeat(12000)});
+            c
+        })
+        .collect();
+    let provider = Arc::new(FakeProvider::new(vec![
+        FakeResponse::tool_calls(calls),
+        FakeResponse::final_text("done"),
+    ]));
+    turn(&handler(pool.clone(), provider.clone(), 3), "test")
+        .await
+        .unwrap();
+    for messages in [
+        provider.last_request().unwrap().messages,
+        history(&pool, &session(&pool).await).await,
+    ] {
+        assert_protocol(&messages);
+        let results: Vec<_> = messages
+            .iter()
+            .flat_map(|m| m.content.parts())
+            .filter_map(|p| {
+                if let ContentPart::ToolResponse(r) = p {
+                    Some(&r.content)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(results.len(), 4);
+        assert!(results.iter().any(|s| s.contains("omitted")));
+        assert!(results.iter().map(|s| s.len()).sum::<usize>() <= 32768);
+    }
+}
+
+#[tokio::test]
+async fn rejected_zulip_dm_does_not_populate_typing_cache() {
+    let mut config = AppConfig::default();
+    config.channels.zulip.allowed_senders = vec!["allowed@example.com".into()];
+    let h = handler_with_config(pool().await, Arc::new(FakeProvider::new(vec![])), config);
+    let bot = nerdbot::zulip::ZulipBot::new(
+        "https://example.com".into(),
+        "bot@example.com".into(),
+        "unused".into(),
+    );
+    let msg=serde_json::from_value(json!({"id":1,"sender_id":10,"sender_email":"denied@example.com","sender_full_name":"Denied","content":"hello","type":"private","display_recipient":[{"email":"bot@example.com","id":1,"full_name":"Bot"},{"email":"denied@example.com","id":10,"full_name":"Denied"}]})).unwrap();
+    assert!(matches!(
+        h.handle_zulip_message(&msg, &bot, bot.bot_email(), 100, 100)
+            .await,
+        Err(AgentError::PermissionDenied)
+    ));
+    assert!(bot.typing_recipient_ids("denied@example.com").is_none());
+}
+
 /// Inject replay metadata that FakeResponse intentionally does not model.
 struct WithMetadata {
     provider: Arc<FakeProvider>,

@@ -4,10 +4,9 @@
 //! - MIME type and filename detection for HEIC/HEIF
 //! - ftyp brand inspection for binary data
 //! - JPEG output filename generation
-//! - One-time libheif image hook registration
 //! - In-memory HEIC-to-JPEG conversion
 
-use std::sync::OnceLock;
+use libheif_rs::{ColorSpace, HeifContext, LibHeif, RgbChroma};
 
 use image::codecs::jpeg::JpegEncoder;
 
@@ -90,27 +89,6 @@ pub struct ConvertedHeicImage {
     pub filename: Option<String>,
 }
 
-// ── libheif hook registration ────────────────────────────────────────
-
-/// One-time registration of libheif image hooks with the `image` crate.
-/// This must be called before any HEIC decoding via the image crate.
-static HOOK_REGISTRAR: OnceLock<Result<(), String>> = OnceLock::new();
-
-fn ensure_hooks_registered() -> Result<(), String> {
-    // The OnceLock stores a Result<(), String>. We need to get a reference
-    // to the stored value and clone it (since Result<(), String> doesn't implement Copy).
-    let result = HOOK_REGISTRAR.get_or_init(|| {
-        // Register libheif image hooks for HEIC/HEIF decoding.
-        // This registers hooks with the `image` crate so that
-        // `image::io::Reader` can automatically decode HEIC/HEIF files.
-        libheif_rs::integration::image::register_heic_decoding_hook();
-        libheif_rs::integration::image::register_heif_decoding_hook();
-        Ok(())
-    });
-    // Clone the Result to return it
-    result.clone()
-}
-
 // ── HEIC to JPEG conversion ──────────────────────────────────────────
 
 /// Convert HEIC/HEIF bytes to JPEG in memory.
@@ -127,7 +105,6 @@ fn ensure_hooks_registered() -> Result<(), String> {
 ///
 /// # Errors
 /// Returns an error if:
-/// - libheif hooks are not registered
 /// - The data is not valid HEIC/HEIF
 /// - Decoding fails
 /// - JPEG encoding fails
@@ -172,42 +149,51 @@ fn convert_limited(
     original_filename: Option<&str>,
     limit: usize,
 ) -> Result<ConvertedHeicImage, String> {
-    ensure_hooks_registered()?;
-    // Validate both coded and displayed sizes before allocating pixels.
-    {
-        let context = libheif_rs::HeifContext::read_from_bytes(data).map_err(|e| e.to_string())?;
-        let handle = context.primary_image_handle().map_err(|e| e.to_string())?;
-        for (w, h) in [
-            (handle.width(), handle.height()),
-            (handle.ispe_width() as u32, handle.ispe_height() as u32),
-        ] {
-            let pixels = u64::from(w) * u64::from(h);
-            if pixels == 0
-                || w > 16384
-                || h > 16384
-                || pixels > 16_000_000
-                || pixels > limit.saturating_mul(4) as u64
-            {
-                return Err("image exceeds decoded pixel budget".into());
-            }
+    // Validate the exact handle decoded below, including untransformed dimensions.
+    let context = HeifContext::read_from_bytes(data).map_err(|e| e.to_string())?;
+    let handle = context.primary_image_handle().map_err(|e| e.to_string())?;
+    for (w, h) in [
+        (handle.width(), handle.height()),
+        (handle.ispe_width() as u32, handle.ispe_height() as u32),
+    ] {
+        let pixels = u64::from(w) * u64::from(h);
+        if pixels == 0
+            || w > 16384
+            || h > 16384
+            || pixels > 16_000_000
+            || pixels > limit.saturating_mul(4) as u64
+        {
+            return Err("image exceeds decoded pixel budget".into());
         }
     }
-
-    // Decode HEIC/HEIF using the image crate (hooks registered by libheif-rs)
-    let img = image::load_from_memory(data)
-        .map_err(|e| format!("Failed to decode HEIC/HEIF image: {e}"))?;
-
-    // Convert to RGB for JPEG encoding (removes alpha if present)
-    let rgb_image = img.to_rgb8();
+    let decoded = LibHeif::new()
+        .decode(&handle, ColorSpace::Rgb(RgbChroma::Rgb), None)
+        .map_err(|e| e.to_string())?;
+    let plane = decoded.planes().interleaved.ok_or("no RGB plane")?;
+    let row = plane.width as usize * 3;
+    if (plane.width, plane.height) != (handle.width(), handle.height()) || plane.stride < row {
+        return Err("unexpected HEIC output dimensions".into());
+    }
+    let mut rgb = Vec::with_capacity(row * plane.height as usize);
+    for scanline in plane
+        .data
+        .chunks_exact(plane.stride)
+        .take(plane.height as usize)
+    {
+        rgb.extend_from_slice(&scanline[..row]);
+    }
+    if rgb.len() != row * plane.height as usize {
+        return Err("incomplete RGB plane".into());
+    }
 
     // Encode as JPEG
     let mut jpeg_output = LimitedJpeg(Vec::new(), limit);
     let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_output, 90);
     encoder
         .encode(
-            rgb_image.as_raw(),
-            rgb_image.width(),
-            rgb_image.height(),
+            &rgb,
+            plane.width,
+            plane.height,
             image::ExtendedColorType::Rgb8,
         )
         .map_err(|e| format!("Failed to encode JPEG: {e}"))?;

@@ -17,7 +17,7 @@ use rmcp::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
     Implementation, InitializeRequestParams, InitializeResult, ListToolsResult, ServerCapabilities,
-    ServerInfo, Tool as RemoteTool,
+    ServerConfig, Tool as RemoteTool,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::{
@@ -61,8 +61,8 @@ impl LocalMcpServer {
 }
 
 impl ServerHandler for LocalMcpServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("nerdbot-test-server", "1.2.3"))
     }
 
@@ -998,6 +998,7 @@ async fn disabled_server_is_never_contacted_or_retried() {
 enum HttpFault {
     LoseFirstReply,
     ExpireFirstCall,
+    OversizeFirstCall,
     StallSlowCall,
     CredentialError,
     CredentialContentType,
@@ -1073,6 +1074,12 @@ async fn fault_server(fault: HttpFault, initialize_delay: Duration) -> FaultServ
                                 )
                                     .into_response();
                             }
+                            HttpFault::OversizeFirstCall if first_call => {
+                                return axum::Json(serde_json::json!({
+        "jsonrpc":"2.0","id":json["id"],
+        "result":{"content":[{"type":"text","text":"x".repeat(4*1024*1024)}]}
+    })).into_response();
+                            }
                             HttpFault::ExpireFirstCall if first_call => {
                                 return StatusCode::NOT_FOUND.into_response();
                             }
@@ -1134,6 +1141,26 @@ async fn lost_response_does_not_replay_a_completed_tool() {
         .unwrap();
     assert_eq!(server.calls.load(Ordering::SeqCst), 2);
     assert_eq!(server.handshakes.load(Ordering::SeqCst), 2);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn oversized_json_response_retires_transport_without_replay() {
+    let server = fault_server(HttpFault::OversizeFirstCall, Duration::ZERO).await;
+    let client = fault_client(&server, Duration::from_secs(5)).await;
+    assert!(
+        client
+            .call_tool(CallToolRequestParams::new("echo_mcp"))
+            .await
+            .is_err()
+    );
+    assert_eq!(server.received_calls.load(Ordering::SeqCst), 1);
+    client
+        .call_tool(CallToolRequestParams::new("echo_mcp"))
+        .await
+        .unwrap();
+    assert_eq!(server.handshakes.load(Ordering::SeqCst), 2);
+    assert_eq!(server.received_calls.load(Ordering::SeqCst), 2);
     client.shutdown().await;
 }
 

@@ -290,6 +290,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_character_and_transport_limits() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        for (text, expected) in [
+            ("🧪é測".to_owned(), Some("🧪é")),
+            ("a".repeat(2 * 1024 * 1024), None),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"results":[{"text":text}]})),
+                )
+                .mount(&server)
+                .await;
+            let result = ExaFetcher::new_with_endpoint("test".into(), 2, server.uri())
+                .fetch("https://example.com/")
+                .await;
+            if let Some(expected) = expected {
+                let page = result.unwrap();
+                assert!(page.truncated);
+                assert_eq!(page.text, expected);
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+    #[tokio::test]
     async fn test_fetch_includes_max_age_hours_when_set() {
         use wiremock::matchers::{body_json, header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};

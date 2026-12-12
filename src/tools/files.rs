@@ -40,6 +40,9 @@ fn open_entry(sandbox: &WorkspaceSandbox, path: &str, flags: OFlags) -> Result<F
     }
     let safe = OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let dir = safe | OFlags::DIRECTORY | OFlags::RDONLY;
+    if flags.contains(OFlags::CREATE) {
+        std::fs::create_dir_all(root).map_err(io_error)?;
+    }
     let mut current = fs::open(root, dir, Mode::empty()).map_err(io_error)?;
     let mut parts = path
         .components()
@@ -418,7 +421,8 @@ impl Tool for ListDirectory {
             let directory = open_entry(&sandbox, path_str, OFlags::DIRECTORY)?;
             let entries = fs::Dir::read_from(&directory).map_err(io_error)?;
             let mut items = Vec::new();
-            let mut remaining = config.max_read_bytes;
+            // Account for the encoded array, including escaped filenames.
+            let mut remaining = config.max_read_bytes.saturating_sub(2);
             for entry in entries {
                 let entry = entry.map_err(io_error)?;
                 let file_name = entry.file_name().to_string_lossy();
@@ -431,14 +435,14 @@ impl Tool for ListDirectory {
                     "file"
                 };
 
-                if items.len() >= 512 || file_name.len() + 48 > remaining {
+                let item = json!({"name":file_name,"type":entry_type});
+                let size = serde_json::to_vec(&item).map_err(io_error)?.len()
+                    + usize::from(!items.is_empty());
+                if items.len() >= 512 || size > remaining {
                     return Err(io_error("directory listing exceeds limit"));
                 }
-                remaining -= file_name.len() + 48;
-                items.push(json!({
-                    "name": file_name,
-                    "type": entry_type,
-                }));
+                remaining -= size;
+                items.push(item);
             }
 
             // Sort entries by name for deterministic output

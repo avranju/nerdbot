@@ -35,11 +35,15 @@ impl WorkspaceSandbox {
             return Err(AgentError::SandboxViolation);
         }
 
-        let resolved = self.root.join(relative);
+        let root = self
+            .root
+            .canonicalize()
+            .unwrap_or_else(|_| self.root.clone());
+        let resolved = root.join(relative);
         // Try to canonicalize; if the path doesn't exist, still check prefix
         let canonical = resolved.canonicalize().unwrap_or(resolved);
 
-        if !canonical.starts_with(&self.root) {
+        if !canonical.starts_with(&root) {
             return Err(AgentError::SandboxViolation);
         }
 

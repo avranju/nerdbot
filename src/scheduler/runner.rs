@@ -40,24 +40,14 @@ pub async fn run_scheduled_job(
     } = input;
     info!(job_id = %job_id, "retrieving job details for run");
 
+    let header = crate::storage::jobs::job_header(&pool, job_id).await?;
+    let creator = header.authorize(&access_policy)?;
+    let owner_address = header.owner_address();
     let job = crate::storage::jobs::get_job(&pool, job_id)
         .await?
-        .ok_or_else(|| AgentError::Scheduler(format!("Job {} not found in database", job_id)))?;
-    let owner_address = job.owner_address();
-    let creator =
-        sqlx::query_scalar::<_, Option<String>>("SELECT creator_id FROM scheduled_jobs WHERE id=?")
-            .bind(job_id)
-            .fetch_one(&pool)
-            .await
-            .map_err(|e| AgentError::Storage(e.to_string()))?
-            .map(|id| crate::channel::SenderIdentity::new(id, None));
-    if creator.is_none() && !access_policy.allowed_senders.is_empty()
-        || !access_policy.is_allowed(
-            &owner_address,
-            creator
-                .as_ref()
-                .unwrap_or(&crate::channel::SenderIdentity::new(String::new(), None)),
-        )
+        .ok_or_else(|| AgentError::Scheduler("job no longer exists".into()))?;
+    if job.owner_address() != owner_address
+        || (!job.enabled && job.schedule_type()? == crate::scheduler::models::ScheduleType::Cron)
     {
         return Err(AgentError::PermissionDenied);
     }
@@ -130,6 +120,16 @@ pub async fn run_scheduled_job(
     )
     .await;
 
+    // A recurring job may have been withdrawn during model/tool execution.
+    if job.schedule_type()? == crate::scheduler::models::ScheduleType::Cron
+        && !sqlx::query_scalar::<_, bool>("SELECT enabled FROM scheduled_jobs WHERE id=?")
+            .bind(job_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|e| AgentError::Storage(e.to_string()))?
+    {
+        return result.map(|_| ());
+    }
     match result {
         Ok(agent_result) => {
             let should_send_fallback =

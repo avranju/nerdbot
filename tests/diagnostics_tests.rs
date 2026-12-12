@@ -80,6 +80,29 @@ async fn send_request(socket_path: &Path, request: DiagnosticsRequest) -> Diagno
 }
 
 #[tokio::test]
+async fn server_and_client_reject_shared_socket_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = dir.path().join("test.sock");
+    let pool = setup_test_db().await;
+    let result = start_diagnostics_server(
+        path.clone(),
+        pool.clone(),
+        make_compaction_service(pool),
+        AppConfig::default(),
+        Arc::new(ToolRegistry::new()),
+    )
+    .await;
+    assert!(result.is_err());
+    assert!(!path.exists());
+    let _substitute = tokio::net::UnixListener::bind(&path).unwrap();
+    let error = nerdbot::diagnostics::client::send_request(&path, &DiagnosticsRequest::Ping)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("private directory"));
+}
+
+#[tokio::test]
 async fn test_diagnostics_server_ping_permissions_and_cleanup() {
     let temp = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
@@ -368,8 +391,8 @@ fn test_diagnostics_client_renders_human_and_json_output() {
         session: nerdbot::diagnostics::protocol::SessionDiagnostics {
             id: "session-1".to_string(),
             channel_id: "telegram".to_string(),
-            conversation_id: "42".to_string(),
-            thread_id: None,
+            conversation_id: "42\u{1b}[0m".into(),
+            thread_id: Some("a\rb".into()),
             created_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
             updated_at: chrono::DateTime::from_timestamp(1_700_000_010, 0).unwrap(),
         },
@@ -397,7 +420,7 @@ fn test_diagnostics_client_renders_human_and_json_output() {
         summary_prompt: Box::new(nerdbot::diagnostics::protocol::SummaryPromptDiagnostics {
             char_count: 150,
             token_estimate: 37,
-            body: None,
+            body: Some("note\u{1b}[0m\nfake".into()),
         }),
         tool_spec: Box::new(nerdbot::diagnostics::protocol::ToolSpecDiagnostics {
             count: 3,
@@ -407,6 +430,12 @@ fn test_diagnostics_client_renders_human_and_json_output() {
     };
 
     let human = render_human(&response);
+    assert!(!human.contains(['\u{1b}', '\r']));
+    assert!(!human.contains("\nfake"));
+    assert_eq!(
+        serde_json::from_str::<DiagnosticsResponse>(&render_json(&response).unwrap()).unwrap(),
+        response
+    );
     assert!(human.contains("Session: session-1"));
     assert!(human.contains("Channel: telegram / 42"));
     assert!(human.contains("Remaining before run:     350"));

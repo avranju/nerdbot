@@ -577,9 +577,13 @@ async fn run_channel_ingress_loops(
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .expect("SIGTERM listener");
     tokio::select! {
-     _=tokio::signal::ctrl_c()=>(),
-     _=terminate.recv()=>(),
-     result=loops.join_next()=>{if let Some(Err(error))=result{error!(%error,"Channel ingress task failed");}}
+        _ = tokio::signal::ctrl_c() => (),
+        _ = terminate.recv() => (),
+        result = loops.join_next() => {
+            if let Some(Err(error)) = result {
+                error!(%error, "Channel ingress task failed");
+            }
+        }
     }
     handler.shutdown_models();
     stop_and_drain_ingress(&mut loops, &shutdown).await;
@@ -674,7 +678,7 @@ mod tests {
         assert!(
             !specs
                 .iter()
-                .any(|spec| matches!(spec.name.as_str(), "echo" | "calculator"))
+                .any(|spec| matches!(spec.name.as_str(), "echo" | "calculator" | "shell_execute"))
         );
         assert!(specs.iter().any(|spec| spec.name.as_str() == "todo_add"));
         mcp.shutdown().await;

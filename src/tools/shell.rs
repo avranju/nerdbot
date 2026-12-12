@@ -97,8 +97,10 @@ struct ShellOutputMetadata<'a> {
 pub fn bwrap_available() -> bool {
     std::process::Command::new("bwrap")
         .arg("--version")
-        .output()
-        .map(|out| out.status.success())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
         .unwrap_or(false)
 }
 
@@ -138,11 +140,10 @@ async fn bounded_output(
             if n == 0 {
                 return Ok(data);
             }
-            let left = remaining
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-                    Some(v.saturating_sub(n))
-                })
-                .unwrap();
+            // The two drains are polled by try_join! in the same task; there
+            // is no await between reserving and consuming these bytes.
+            let left = remaining.load(Ordering::Relaxed);
+            remaining.store(left.saturating_sub(n), Ordering::Relaxed);
             data.extend_from_slice(&buf[..n.min(left)]);
             tokio::task::yield_now().await;
         }
@@ -224,12 +225,13 @@ impl ShellExecute {
         if output.len() <= max_bytes {
             return (output, false);
         }
-        // Truncate to max bytes and add a notice
-        let truncated = String::from_utf8_lossy(&output.as_bytes()[..max_bytes]).to_string();
-        (
-            format!("{truncated}\n\n[Output truncated: exceeded {max_bytes} bytes]",),
-            true,
-        )
+        let suffix = "\n[Output truncated]";
+        let keep = max_bytes.saturating_sub(suffix.len());
+        let mut result = output[..output.floor_char_boundary(keep)].to_owned();
+        if suffix.len() <= max_bytes {
+            result.push_str(suffix)
+        }
+        (result, true)
     }
 
     /// Build a bubblewrap command for sandboxed execution.
@@ -587,16 +589,17 @@ impl Tool for ShellExecute {
             .min(self.config.max_output_bytes as u64)
             .min(10_485_760) as usize;
 
+        // Resolve relative operator paths from the process directory before
+        // using them as mount destinations.
+        let workspace = std::path::absolute(&ctx.workspace_root)
+            .map_err(|e| AgentError::FileIo(e.to_string()))?;
+        let workspace = workspace.canonicalize().unwrap_or(workspace);
         // Resolve working directory within sandbox
-        let sandbox = WorkspaceSandbox::new(
-            ctx.workspace_root.clone(),
-            max_output_bytes,
-            max_output_bytes,
-        );
+        let sandbox = WorkspaceSandbox::new(workspace.clone(), max_output_bytes, max_output_bytes);
         let resolved_dir = sandbox.resolve(&working_dir)?;
 
         // Build the sandbox policy
-        let policy = BwrapPolicy::for_workspace(&ctx.workspace_root);
+        let policy = BwrapPolicy::for_workspace(&workspace);
         if !matches!(
             self.config.network_access.as_str(),
             SHELL_NETWORK_ACCESS_DISABLED | SHELL_NETWORK_ACCESS_HOST
@@ -669,7 +672,7 @@ impl Tool for ShellExecute {
                         "bubblewrap is not installed — install it with 'apt install bubblewrap' \
                          (Debian/Ubuntu), 'yum install bubblewrap' (RHEL/Fedora), \
                          or 'pacman -S bubblewrap' (Arch). \
-                         Alternatively, set sandbox_mode to 'none' to disable sandboxing."
+                         No direct fallback."
                             .into(),
                     ));
                 }
@@ -677,7 +680,7 @@ impl Tool for ShellExecute {
                 self.execute_with_bwrap(
                     command,
                     &policy,
-                    &ctx.workspace_root,
+                    &workspace,
                     &resolved_dir,
                     timeout_secs,
                     max_output_bytes,
@@ -691,7 +694,7 @@ impl Tool for ShellExecute {
                         "bubblewrap is not installed — install it with 'apt install bubblewrap' \
                          (Debian/Ubuntu), 'yum install bubblewrap' (RHEL/Fedora), \
                          or 'pacman -S bubblewrap' (Arch). \
-                         Alternatively, set sandbox_mode to 'none' to disable sandboxing."
+                         No direct fallback."
                             .into(),
                     ));
                 }
@@ -699,7 +702,7 @@ impl Tool for ShellExecute {
                 self.execute_with_bwrap_strict(
                     command,
                     &policy,
-                    &ctx.workspace_root,
+                    &workspace,
                     &resolved_dir,
                     timeout_secs,
                     max_output_bytes,

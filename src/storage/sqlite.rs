@@ -54,7 +54,9 @@ impl Database {
     /// Create a new database handle and connect.
     pub async fn new(path: PathBuf) -> Result<Self, AgentError> {
         let options = if path == std::path::Path::new(":memory:") {
-            SqliteConnectOptions::new().in_memory(true)
+            "sqlite::memory:"
+                .parse::<SqliteConnectOptions>()
+                .map_err(|e| AgentError::Storage(e.to_string()))?
         } else {
             private_database(&path)
                 .map_err(|e| AgentError::Storage(format!("Cannot secure SQLite files: {e}")))?;

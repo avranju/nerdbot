@@ -231,7 +231,7 @@ async fn handle_telegram_webhook(
         }
     };
 
-    if let Err(e) = route.sender.send(update).await {
+    if let Err(e) = route.sender.try_send(update) {
         error!(error = %e, "failed to enqueue Telegram webhook update");
         return StatusCode::SERVICE_UNAVAILABLE;
     }
@@ -251,8 +251,8 @@ async fn handle_zulip_webhook(
     }
 
     let message_id = payload.message.id;
-    if route.sender.send(payload.0).await.is_err() {
-        warn!("Zulip webhook event receiver dropped");
+    if route.sender.try_send(payload.0).is_err() {
+        warn!("Zulip webhook queue unavailable");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
 

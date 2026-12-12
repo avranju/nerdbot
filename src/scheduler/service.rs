@@ -9,6 +9,16 @@ use crate::error::AgentError;
 use crate::llm::LlmExecutor;
 use crate::scheduler::cron::get_next_cron_run;
 
+fn finished_task(result: Result<(tokio::task::Id, ()), tokio::task::JoinError>) -> tokio::task::Id {
+    match result {
+        Ok((id, _)) => id,
+        Err(error) => {
+            error!(%error,"scheduled task failed");
+            error.id()
+        }
+    }
+}
+
 /// Manages persistent scheduled jobs and executes them via the agent runner.
 pub struct SchedulerService {
     pool: sqlx::SqlitePool,
@@ -55,7 +65,7 @@ impl SchedulerService {
 
         // 1. Startup Overdue Reload & Recalculation
         info!("Performing startup overdue reload and cron recalculation");
-        let jobs = crate::storage::jobs::list_all_enabled_jobs(&self.pool).await?;
+        let jobs = crate::storage::jobs::enabled_headers(&self.pool).await?;
         let now = chrono::Utc::now();
 
         for job in jobs {
@@ -126,16 +136,14 @@ impl SchedulerService {
             let mut active = std::collections::HashMap::<tokio::task::Id, String>::new();
             loop {
                 while let Some(result) = running.try_join_next_with_id() {
-                    let id = match result {
-                        Ok((id, _)) => id,
-                        Err(e) => e.id(),
-                    };
-                    active.remove(&id);
+                    active.remove(&finished_task(result));
                 }
                 if running.len() >= 4 {
                     tokio::select! {
-                        Some(result)=running.join_next_with_id()=>{let id=match result{Ok((id,_))=>id,Err(e)=>e.id()};active.remove(&id);},
-                        _=shutdown_rx.recv()=>break,
+                        Some(result) = running.join_next_with_id() => {
+                            active.remove(&finished_task(result));
+                        }
+                        _ = shutdown_rx.recv() => break,
                     }
                     continue;
                 }
@@ -167,7 +175,10 @@ impl SchedulerService {
                                 "zulip" => config.channels.zulip.enabled,
                                 _ => false,
                             };
-                            if !channel_enabled {
+                            let access_policy =
+                                config.channels.access_policy_for(&job.owner_channel_id);
+                            if !channel_enabled || job.authorize(&access_policy).is_err() {
+                                tracing::warn!(job_id=%job.id,"disabling job no longer authorized by channel configuration");
                                 if let Err(e) =
                                     crate::storage::jobs::disable_job(&pool, &job.id).await
                                 {
@@ -221,26 +232,23 @@ impl SchedulerService {
                             let personality_clone = personality.clone();
                             let notifier_clone = notifier.clone();
                             let id = job_id.clone();
-                            let task_handle=running.spawn(async move {
+                            let task_handle = running.spawn(async move {
                                 info!(job_id = %job_id, "Executing scheduled job in background");
 
                                 let loop_config = crate::agent::agent_loop::AgentLoopConfig {
                                     max_tool_iterations: config_clone.agent.max_tool_iterations,
                                     llm_model: config_clone.llm.model.clone(),
                                     llm_temperature: config_clone.llm.temperature,
-                                    llm_max_output_tokens: config_clone.llm.max_output_tokens,budget:crate::context::budget::ContextBudget::from_llm_and_context(&config_clone.llm,&config_clone.context),
+                                    llm_max_output_tokens: config_clone.llm.max_output_tokens,
+                                    budget: crate::context::budget::ContextBudget::from_llm_and_context(
+                                        &config_clone.llm, &config_clone.context,
+                                    ),
                                 };
 
                                 let personality = personality_clone
                                     .effective_prompt(&config_clone.agent.default_timezone);
 
-                                // Derive the access policy from the job's owner channel.
-                                // A job owned by Telegram uses Telegram's policy;
-                                // a job owned by any other channel gets that channel's policy.
-                                let owner_address = job.owner_address();
-                                let access_policy = config_clone
-                                    .channels
-                                    .access_policy_for(&owner_address.channel_id);
+
 
                                 let run_result = crate::scheduler::runner::run_scheduled_job(
                                     crate::scheduler::runner::RunScheduledJobInput {
@@ -263,9 +271,9 @@ impl SchedulerService {
                                     Err(_) => crate::scheduler::models::JobStatus::Failed,
                                 };
 
-if let Err(e)=crate::storage::jobs::finish_run(&pool_clone,&job_id,final_status,start_time)
-                                .await
-                                {
+                                if let Err(e) = crate::storage::jobs::finish_run(
+                                    &pool_clone, &job_id, final_status, start_time,
+                                ).await {
                                     error!(job_id = %job_id, error = %e, "Failed to update final job execution state");
                                 }
 
@@ -285,30 +293,24 @@ if let Err(e)=crate::storage::jobs::finish_run(&pool_clone,&job_id,final_status,
                             );
 
                             tokio::select! {
-                                                            Some(result)=running.join_next_with_id(),if !running.is_empty()=>{let id=match result{Ok((id,_))=>id,Err(e)=>e.id()};active.remove(&id);},
-                            _ = tokio::time::sleep(sleep_duration) => {}
-                                                            _ = notifier.notified() => {
-                                                                debug!("Scheduler loop woken up via notify channel");
-                                                            }
-                                                            _ = shutdown_rx.recv() => {
-                                                                info!("Scheduler loop received shutdown signal during sleep");
-                                                                break;
-                                                            }
-                                                        }
+                                Some(result) = running.join_next_with_id(), if !running.is_empty() => {
+                                    active.remove(&finished_task(result));
+                                }
+                                _ = tokio::time::sleep(sleep_duration) => {}
+                                _ = notifier.notified() => {}
+                                _ = shutdown_rx.recv() => break,
+                            }
                         }
                     }
                     None => {
                         debug!("No enabled scheduled jobs. Idle waiting.");
                         tokio::select! {
-                        Some(result)=running.join_next_with_id(), if !running.is_empty()=>{let id=match result{Ok((id,_))=>id,Err(e)=>e.id()};active.remove(&id);},
-                                                    _ = notifier.notified() => {
-                                                        debug!("Scheduler loop woken up from idle by new job notification");
-                                                    }
-                                                    _ = shutdown_rx.recv() => {
-                                                        info!("Scheduler loop received shutdown signal during idle wait");
-                                                        break;
-                                                    }
-                                                }
+                            Some(result) = running.join_next_with_id(), if !running.is_empty() => {
+                                active.remove(&finished_task(result));
+                            }
+                            _ = notifier.notified() => {}
+                            _ = shutdown_rx.recv() => break,
+                        }
                     }
                 }
             }

@@ -176,7 +176,7 @@ pub struct ZulipChannelConfig {
     /// Interval for active presence pings.
     #[serde(default = "default_zulip_presence_ping_interval_secs")]
     pub presence_ping_interval_secs: u64,
-    /// Allowed Zulip conversations (stream names + optional topics).
+    /// Allowed Zulip conversations (stream:<numeric ID> + optional topics).
     #[serde(default)]
     pub allowed_conversations: Vec<crate::channel::types::ConversationAddressPattern>,
     /// Allowed Zulip sender email addresses.
@@ -716,10 +716,7 @@ impl AppConfig {
             match self.shell.sandbox_mode.as_str() {
                 SANDBOX_MODE_NONE => (),
                 SANDBOX_MODE_BWRAP | SANDBOX_MODE_BWRAP_STRICT
-                    if crate::tools::shell::bwrap_available() =>
-                {
-                    ()
-                }
+                    if crate::tools::shell::bwrap_available() => {}
                 _ => {
                     return Err(AgentError::Config(
                         "invalid or unavailable shell sandbox".into(),
