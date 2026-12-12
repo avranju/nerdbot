@@ -14,12 +14,16 @@ pub async fn send_request(
     socket_path: &Path,
     request: &DiagnosticsRequest,
 ) -> Result<DiagnosticsResponse, AgentError> {
+    super::private_parent(socket_path)?;
     let mut stream = UnixStream::connect(socket_path).await.map_err(|e| {
         AgentError::Diagnostics(format!(
             "Failed to connect to diagnostics socket {}: {e}",
             socket_path.display()
         ))
     })?;
+    if !super::owner_peer(&stream) {
+        return Err(AgentError::PermissionDenied);
+    }
     let request = serde_json::to_string(request).map_err(|e| {
         AgentError::Diagnostics(format!("Failed to encode diagnostics request: {e}"))
     })?;

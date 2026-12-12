@@ -81,7 +81,10 @@ async fn send_request(socket_path: &Path, request: DiagnosticsRequest) -> Diagno
 
 #[tokio::test]
 async fn test_diagnostics_server_ping_permissions_and_cleanup() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let socket_path = temp.path().join("diagnostics.sock");
     let pool = setup_test_db().await;
     let mut server = start_diagnostics_server(
@@ -111,7 +114,10 @@ async fn test_diagnostics_server_ping_permissions_and_cleanup() {
 
 #[tokio::test]
 async fn test_diagnostics_server_lists_and_shows_session_by_chat_id() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let socket_path = temp.path().join("diagnostics.sock");
     let pool = setup_test_db().await;
     let session = storage::sessions::create_session(&pool, 42).await.unwrap();
@@ -188,7 +194,10 @@ async fn test_diagnostics_server_lists_and_shows_session_by_chat_id() {
 
 #[tokio::test]
 async fn test_diagnostics_server_replaces_stale_socket() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let socket_path = temp.path().join("diagnostics.sock");
     let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
     drop(listener);
@@ -212,7 +221,10 @@ async fn test_diagnostics_server_replaces_stale_socket() {
 
 #[tokio::test]
 async fn test_diagnostics_server_refuses_active_socket() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let socket_path = temp.path().join("diagnostics.sock");
     let pool = setup_test_db().await;
     let service = make_compaction_service(pool.clone());
@@ -243,7 +255,10 @@ async fn test_diagnostics_server_refuses_active_socket() {
 
 #[tokio::test]
 async fn test_diagnostics_server_refuses_to_replace_regular_file() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let socket_path = temp.path().join("diagnostics.sock");
     std::fs::write(&socket_path, "keep me").unwrap();
     let pool = setup_test_db().await;
@@ -264,7 +279,10 @@ async fn test_diagnostics_server_refuses_to_replace_regular_file() {
 
 #[tokio::test]
 async fn test_diagnostics_server_rejects_ambiguous_session_selector() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let socket_path = temp.path().join("diagnostics.sock");
     let pool = setup_test_db().await;
     let mut server = start_diagnostics_server(
@@ -302,7 +320,10 @@ async fn test_diagnostics_server_rejects_ambiguous_session_selector() {
 
 #[tokio::test]
 async fn test_diagnostics_client_sends_requests_and_propagates_server_errors() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let socket_path = temp.path().join("diagnostics.sock");
     let pool = setup_test_db().await;
     let mut server = start_diagnostics_server(
@@ -401,7 +422,10 @@ fn test_diagnostics_client_renders_human_and_json_output() {
 
 #[tokio::test]
 async fn test_diagnostics_cli_ping_json() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let socket_path = temp.path().join("diagnostics.sock");
     let pool = setup_test_db().await;
     let mut server = start_diagnostics_server(
@@ -441,7 +465,10 @@ async fn test_diagnostics_cli_ping_json() {
 
 #[tokio::test]
 async fn test_diagnostics_server_exposes_personality_summary_and_tools_when_requested() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let socket_path = temp.path().join("diagnostics.sock");
     let pool = setup_test_db().await;
     let session = storage::sessions::create_session(&pool, 100).await.unwrap();
@@ -514,7 +541,10 @@ async fn test_diagnostics_server_exposes_personality_summary_and_tools_when_requ
 
 #[tokio::test]
 async fn test_diagnostics_prompt_redaction_by_default() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let socket_path = temp.path().join("diagnostics.sock");
     let pool = setup_test_db().await;
     let session = storage::sessions::create_session(&pool, 100).await.unwrap();
@@ -582,9 +612,13 @@ fn test_diagnostics_protocol_serialization() {
 
 #[tokio::test]
 async fn test_diagnostics_docker_bind_mount_socket_lifecycle() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let mount_dir = temp.path().join("run");
     std::fs::create_dir(&mount_dir).unwrap();
+    std::fs::set_permissions(&mount_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket_path = mount_dir.join("nerdbot.sock");
 
     let pool = setup_test_db().await;

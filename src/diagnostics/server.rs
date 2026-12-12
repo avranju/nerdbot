@@ -36,6 +36,7 @@ impl DiagnosticsServer {
         personality: crate::agent::personality::Personality,
         tools: Arc<crate::tools::registry::ToolRegistry>,
     ) -> Result<Self, AgentError> {
+        super::private_parent(&socket_path)?;
         prepare_socket_path(&socket_path).await?;
         let listener = UnixListener::bind(&socket_path).map_err(|e| {
             AgentError::Diagnostics(format!(
@@ -61,42 +62,43 @@ impl DiagnosticsServer {
             info!(socket_path = %task_socket_path.display(), "diagnostics socket listening");
             loop {
                 tokio::select! {
-                    changed = shutdown_rx.changed() => {
-                        if changed.is_err() || *shutdown_rx.borrow() {
-                            break;
-                        }
-                    }
-                    accepted = listener.accept() => {
-                        match accepted {
-                            Ok((stream, _)) => {
-                                let permit = match connection_limit.clone().try_acquire_owned() {
-                                    Ok(permit) => permit,
-                                    Err(_) => {
-                                        warn!(
-                                            max_connections = MAX_CONCURRENT_CONNECTIONS,
-                                            "rejected diagnostics connection: concurrency limit reached"
-                                        );
-                                        continue;
-                                    }
-                                };
-                                let pool = pool.clone();
-                                let compaction_service = compaction_service.clone();
-                                let config = task_config.clone();
-                                let personality = task_personality.clone();
-                                let tools = task_tools.clone();
-                                tokio::spawn(async move {
-                                    let _permit = permit;
-                                    if let Err(e) = handle_connection(stream, &pool, &compaction_service, &config, &personality, &tools).await {
-                                        warn!(error = %e, "diagnostics request failed");
-                                    }
-                                });
-                            }
-                            Err(e) => {
-                                warn!(error = %e, "diagnostics socket accept failed");
-                            }
-                        }
-                    }
-                }
+                                   changed = shutdown_rx.changed() => {
+                                       if changed.is_err() || *shutdown_rx.borrow() {
+                                           break;
+                                       }
+                                   }
+                                   accepted = listener.accept() => {
+                                       match accepted {
+                                           Ok((stream, _)) => {
+                if !super::owner_peer(&stream){continue}
+                                               let permit = match connection_limit.clone().try_acquire_owned() {
+                                                   Ok(permit) => permit,
+                                                   Err(_) => {
+                                                       warn!(
+                                                           max_connections = MAX_CONCURRENT_CONNECTIONS,
+                                                           "rejected diagnostics connection: concurrency limit reached"
+                                                       );
+                                                       continue;
+                                                   }
+                                               };
+                                               let pool = pool.clone();
+                                               let compaction_service = compaction_service.clone();
+                                               let config = task_config.clone();
+                                               let personality = task_personality.clone();
+                                               let tools = task_tools.clone();
+                                               tokio::spawn(async move {
+                                                   let _permit = permit;
+                                                   if let Err(e) = handle_connection(stream, &pool, &compaction_service, &config, &personality, &tools).await {
+                                                       warn!(error = %e, "diagnostics request failed");
+                                                   }
+                                               });
+                                           }
+                                           Err(e) => {
+                                               warn!(error = %e, "diagnostics socket accept failed");
+                                           }
+                                       }
+                                   }
+                               }
             }
             remove_socket_if_present(&task_socket_path);
             info!(socket_path = %task_socket_path.display(), "diagnostics socket stopped");
