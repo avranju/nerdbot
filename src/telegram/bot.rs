@@ -1080,7 +1080,7 @@ impl TelegramBot {
 
         let mut remaining = text;
         while !remaining.is_empty() {
-            if remaining.chars().count() <= limit {
+            if remaining.chars().nth(limit).is_none() {
                 chunks.push(remaining.to_string());
                 break;
             }
@@ -1088,7 +1088,7 @@ impl TelegramBot {
             // Try to split on newline
             let chunk_end = find_split_point(remaining, limit);
             let chunk: String = remaining.chars().take(chunk_end).collect();
-            let consumed = chunk.chars().count();
+            let consumed = chunk.len();
 
             chunks.push(chunk);
             remaining = &remaining[consumed..];
@@ -1100,7 +1100,7 @@ impl TelegramBot {
 
 /// Find a good split point within the limit, preferring newlines then spaces.
 fn find_split_point(text: &str, limit: usize) -> usize {
-    let chars: Vec<char> = text.chars().collect();
+    let chars: Vec<char> = text.chars().take(limit + 1).collect();
 
     if chars.len() <= limit {
         return chars.len();
@@ -1142,6 +1142,13 @@ mod tests {
         assert_eq!(result, vec!["hello"]);
     }
 
+    #[test]
+    fn unicode_chunks_round_trip() {
+        let s = "漢🧪a\n".repeat(4000);
+        let chunks = TelegramBot::split_long_message(&s);
+        assert_eq!(chunks.concat(), s);
+        assert!(chunks.iter().all(|c| c.chars().count() <= 4000));
+    }
     #[test]
     fn test_default_base_url_includes_token() {
         let bot = TelegramBot::new("test-token".into());
