@@ -204,6 +204,28 @@ async fn dispatch_update(
         return;
     }
 
+    if telegram_config.ingress == TelegramIngress::Webhook {
+        // Telegram credentials start with the stable public numeric bot ID.
+        let Some((id, _)) = bot
+            .token()
+            .split_once(':')
+            .filter(|(id, _)| id.parse::<u64>().is_ok())
+        else {
+            error!("missing Telegram bot ID");
+            return;
+        };
+        match handler
+            .claim_delivery("telegram", id, update.update_id)
+            .await
+        {
+            Ok(true) => (),
+            Ok(false) => return,
+            Err(error) => {
+                error!(%error,"cannot claim Telegram delivery");
+                return;
+            }
+        }
+    }
     let (text, attachment_parts, attachment_infos) = build_inbound_message(
         &msg,
         bot.as_ref(),

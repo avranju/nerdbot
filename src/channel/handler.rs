@@ -51,6 +51,19 @@ pub struct ChannelMessageHandlerInput {
 }
 
 impl ChannelMessageHandler {
+    /// Claim before downloading or dispatching. A crash after a claim must
+    /// not replay an action whose external effects cannot be rolled back.
+    pub async fn claim_delivery(
+        &self,
+        channel: &str,
+        bot: &str,
+        id: i64,
+    ) -> Result<bool, AgentError> {
+        let result=sqlx::query("INSERT INTO webhook_delivery(channel,bot,delivery) VALUES(?,?,?) ON CONFLICT DO NOTHING")
+ .bind(channel).bind(bot).bind(id).execute(&self.pool).await.map_err(|e|AgentError::Storage(e.to_string()))?;
+        Ok(result.rows_affected() == 1)
+    }
+
     pub fn shutdown_models(&self) {
         self.llm.shutdown();
     }
@@ -183,6 +196,18 @@ impl ChannelMessageHandler {
 
         // Phase 2: Check access policy BEFORE downloading attachments
         self.check_allowlist(&address, &sender)?;
+
+        if self.config.channels.zulip.ingress == crate::config::ZulipIngress::Webhook
+            && !self
+                .claim_delivery(
+                    "zulip",
+                    &format!("{}|{}", bot.site_url(), bot.bot_email()),
+                    msg.id,
+                )
+                .await?
+        {
+            return Ok(());
+        }
 
         // Phase 3: Download and process attachments (only if access is allowed)
         let (clean_text, attachment_parts, attachments) =
