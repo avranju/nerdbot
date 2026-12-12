@@ -114,60 +114,58 @@ where
 {
     updates.init().await?;
     let mut handlers = JoinSet::new();
-
+    let mut active = std::collections::HashMap::new();
+    let mut pending = std::collections::VecDeque::<Update>::new();
+    let mut stopping = false;
     loop {
+        // Oldest runnable chat first. Serialize each chat without allowing one
+        // slow chat to consume all execution slots.
+        while handlers.len() < 8 {
+            let Some(index) = pending.iter().position(|u| {
+                u.message
+                    .as_ref()
+                    .is_some_and(|m| !active.values().any(|v| *v == m.chat.id))
+            }) else {
+                break;
+            };
+            let update = pending.remove(index).unwrap();
+            let chat = update.message.as_ref().unwrap().chat.id;
+            let task = handlers.spawn(dispatch_update(
+                update,
+                bot.clone(),
+                handler.clone(),
+                telegram_config.clone(),
+            ));
+            active.insert(task.id(), chat);
+        }
+        if stopping && handlers.is_empty() {
+            break;
+        }
         tokio::select! {
-            biased;
-            _ = async { let _ = shutdown.wait_for(|closed| *closed).await; } => break,
-            result = handlers.join_next(), if !handlers.is_empty() => {
-                if let Some(Err(error)) = result {
-                    error!(%error, "Telegram message handler task failed");
+                biased;
+                _=async {let _=shutdown.wait_for(|closed|*closed).await;}, if !stopping=>stopping=true,
+                Some(result)=handlers.join_next_with_id(), if !handlers.is_empty()=>{
+                    let id=match result {Ok((id,_))=>id,Err(error)=>{error!(%error,"Telegram handler failed");error.id()}};
+                    active.remove(&id);
                 }
-            }
-            res = updates.poll() => {
-                match res {
-                    Ok(Some(update)) => {
-                        let bot = bot.clone();
-                        let handler = handler.clone();
-                        let telegram_config = telegram_config.clone();
-                        handlers.spawn(async move {
-                            dispatch_update(
-                                update,
-                                bot,
-                                handler,
-                                telegram_config,
-                            )
-                            .await;
-                        });
-                    }
-                    Ok(None) => {
-                        continue;
-                    }
-                    Err(e) => {
-                        error!(error = %e, "Telegram update polling failed, retrying in 5s");
-                        tokio::select! {
-                            _ = async { let _ = shutdown.wait_for(|closed| *closed).await; } => break,
-                            _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
-                            _ = tokio::signal::ctrl_c() => {
-                                info!("received Ctrl-C during retry sleep, shutting down...");
-                                break;
+                res=updates.poll(), if !stopping && pending.len()<32=>{
+                    match res {
+                        Ok(Some(update))=>{if update.message.is_some(){pending.push_back(update);}}
+                            Ok(None) => {
+                                continue;
+                            }
+                            Err(e) => {
+                                error!(error = %e, "Telegram update polling failed, retrying in 5s");
+        tokio::select! {
+                                    _ = async { let _ = shutdown.wait_for(|closed| *closed).await; } => stopping=true,
+                                    _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+                                    _ = tokio::signal::ctrl_c() => stopping=true,
+                                }
                             }
                         }
                     }
+                    _ = tokio::signal::ctrl_c(), if !stopping=>stopping=true,
                 }
-            }
-            _ = tokio::signal::ctrl_c() => {
-                info!("received Ctrl-C, shutting down...");
-                break;
-            }
-        }
-    }
-
-    // Stop accepting updates, then finish accepted messages before MCP sessions close.
-    while let Some(result) = handlers.join_next().await {
-        if let Err(error) = result {
-            error!(%error, "Telegram message handler task failed during shutdown");
-        }
     }
     Ok(())
 }

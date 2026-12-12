@@ -20,7 +20,6 @@ pub struct SchedulerService {
     notifier: Arc<Notify>,
     shutdown_tx: broadcast::Sender<()>,
     active_task: Mutex<Option<JoinHandle<()>>>,
-    in_flight_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl SchedulerService {
@@ -44,7 +43,6 @@ impl SchedulerService {
             notifier: Arc::new(Notify::new()),
             shutdown_tx,
             active_task: Mutex::new(None),
-            in_flight_tasks: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -119,13 +117,30 @@ impl SchedulerService {
         let config = self.config.clone();
         let personality = self.personality.clone();
         let notifier = self.notifier.clone();
-        let in_flight_tasks = self.in_flight_tasks.clone();
+
         let mut shutdown_rx = self.shutdown_tx.subscribe();
 
         let handle = tokio::spawn(async move {
             info!("Scheduler background loop started");
+            let mut running = tokio::task::JoinSet::<()>::new();
+            let mut active = std::collections::HashMap::<tokio::task::Id, String>::new();
             loop {
-                let next_job = match crate::storage::jobs::get_next_enabled_job(&pool).await {
+                while let Some(result) = running.try_join_next_with_id() {
+                    let id = match result {
+                        Ok((id, _)) => id,
+                        Err(e) => e.id(),
+                    };
+                    active.remove(&id);
+                }
+                if running.len() >= 4 {
+                    tokio::select! {
+                        Some(result)=running.join_next_with_id()=>{let id=match result{Ok((id,_))=>id,Err(e)=>e.id()};active.remove(&id);},
+                        _=shutdown_rx.recv()=>break,
+                    }
+                    continue;
+                }
+                let excluded: Vec<_> = active.values().cloned().collect();
+                let next_job = match crate::storage::jobs::next_excluding(&pool, &excluded).await {
                     Ok(j) => j,
                     Err(e) => {
                         error!(error = %e, "Failed to fetch next enabled job from database");
@@ -205,8 +220,8 @@ impl SchedulerService {
                             let config_clone = config.clone();
                             let personality_clone = personality.clone();
                             let notifier_clone = notifier.clone();
-                            let in_flight_tasks_clone = in_flight_tasks.clone();
-                            let task_handle = tokio::spawn(async move {
+                            let id = job_id.clone();
+                            let task_handle=running.spawn(async move {
                                 info!(job_id = %job_id, "Executing scheduled job in background");
 
                                 let loop_config = crate::agent::agent_loop::AgentLoopConfig {
@@ -264,11 +279,7 @@ impl SchedulerService {
                                 notifier_clone.notify_one();
                             });
 
-                            {
-                                let mut tasks = in_flight_tasks_clone.lock().await;
-                                tasks.retain(|h| !h.is_finished());
-                                tasks.push(task_handle);
-                            }
+                            active.insert(task_handle.id(), id);
 
                             tokio::task::yield_now().await;
                         } else {
@@ -281,31 +292,34 @@ impl SchedulerService {
                             );
 
                             tokio::select! {
-                                _ = tokio::time::sleep(sleep_duration) => {}
-                                _ = notifier.notified() => {
-                                    debug!("Scheduler loop woken up via notify channel");
-                                }
-                                _ = shutdown_rx.recv() => {
-                                    info!("Scheduler loop received shutdown signal during sleep");
-                                    break;
-                                }
-                            }
+                                                            Some(result)=running.join_next_with_id(),if !running.is_empty()=>{let id=match result{Ok((id,_))=>id,Err(e)=>e.id()};active.remove(&id);},
+                            _ = tokio::time::sleep(sleep_duration) => {}
+                                                            _ = notifier.notified() => {
+                                                                debug!("Scheduler loop woken up via notify channel");
+                                                            }
+                                                            _ = shutdown_rx.recv() => {
+                                                                info!("Scheduler loop received shutdown signal during sleep");
+                                                                break;
+                                                            }
+                                                        }
                         }
                     }
                     None => {
                         debug!("No enabled scheduled jobs. Idle waiting.");
                         tokio::select! {
-                            _ = notifier.notified() => {
-                                debug!("Scheduler loop woken up from idle by new job notification");
-                            }
-                            _ = shutdown_rx.recv() => {
-                                info!("Scheduler loop received shutdown signal during idle wait");
-                                break;
-                            }
-                        }
+                        Some(result)=running.join_next_with_id(), if !running.is_empty()=>{let id=match result{Ok((id,_))=>id,Err(e)=>e.id()};active.remove(&id);},
+                                                    _ = notifier.notified() => {
+                                                        debug!("Scheduler loop woken up from idle by new job notification");
+                                                    }
+                                                    _ = shutdown_rx.recv() => {
+                                                        info!("Scheduler loop received shutdown signal during idle wait");
+                                                        break;
+                                                    }
+                                                }
                     }
                 }
             }
+            while running.join_next().await.is_some() {}
         });
 
         *active_task = Some(handle);
@@ -318,11 +332,6 @@ impl SchedulerService {
         if let Some(handle) = active_task.take() {
             let _ = self.shutdown_tx.send(());
             let _ = handle.await;
-
-            let mut tasks = self.in_flight_tasks.lock().await;
-            for h in tasks.drain(..) {
-                let _ = h.await;
-            }
 
             info!("Scheduler background loop stopped successfully");
         }

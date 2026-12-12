@@ -230,9 +230,15 @@ pub async fn list_all_enabled_jobs(pool: &SqlitePool) -> Result<Vec<StoredJob>, 
 /// NOTE: `sqlx::FromRow` maps database columns by name to the struct fields.
 /// The explicit column list in the query matches `StoredJob` fields precisely.
 pub async fn get_next_enabled_job(pool: &SqlitePool) -> Result<Option<StoredJob>, AgentError> {
+    next_excluding(pool, &[]).await
+}
+pub async fn next_excluding(
+    pool: &SqlitePool,
+    active: &[String],
+) -> Result<Option<StoredJob>, AgentError> {
     sqlx::query_as::<_, StoredJob>(
-        "SELECT id, owner_channel_id, owner_conversation_id, owner_thread_id, name, prompt, schedule_type, cron_expression, run_at, timezone, notify_on_completion, context_policy, creation_context_snapshot, enabled, last_run_at, next_run_at, last_status, created_at, updated_at FROM scheduled_jobs WHERE enabled = 1 ORDER BY next_run_at ASC LIMIT 1"
-    )
+        "SELECT id, owner_channel_id, owner_conversation_id, owner_thread_id, name, prompt, schedule_type, cron_expression, run_at, timezone, notify_on_completion, context_policy, creation_context_snapshot, enabled, last_run_at, next_run_at, last_status, created_at, updated_at FROM scheduled_jobs WHERE enabled = 1 AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY next_run_at ASC LIMIT 1"
+    ).bind(serde_json::json!(active))
     .fetch_optional(pool)
     .await
     .map_err(|e| AgentError::Storage(format!("Failed to get next enabled job: {e}")))
