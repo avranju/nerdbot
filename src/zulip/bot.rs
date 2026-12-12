@@ -228,7 +228,10 @@ impl ZulipBot {
         }
         let bot_name = Arc::new(Mutex::new(String::new()));
         Self {
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("Zulip HTTP client"),
             site_url,
             bot_email,
             api_key,
@@ -672,15 +675,50 @@ impl ZulipBot {
         relative_path: &str,
         max_bytes: usize,
     ) -> Result<Vec<u8>, AgentError> {
-        let url = format!("{}{}", self.site_url, relative_path);
-
-        debug!(path = relative_path, max_bytes, "downloading Zulip file");
-
-        let res = self
-            .authenticate(self.client.get(&url))
+        let base = url::Url::parse(&self.site_url).map_err(|_| AgentError::PermissionDenied)?;
+        let path = relative_path
+            .strip_prefix("/user_uploads/")
+            .ok_or(AgentError::PermissionDenied)?;
+        for segment in path.split('/') {
+            let decoded = percent_encoding::percent_decode_str(segment)
+                .decode_utf8()
+                .map_err(|_| AgentError::PermissionDenied)?;
+            if matches!(&*decoded, "" | "." | "..")
+                || decoded.contains(['/', '\\', '%', '?', '#'])
+                || decoded.chars().any(char::is_control)
+            {
+                return Err(AgentError::PermissionDenied);
+            }
+        }
+        let url = base
+            .join(relative_path)
+            .map_err(|_| AgentError::PermissionDenied)?;
+        if url.origin() != base.origin() || !url.path().starts_with("/user_uploads/") {
+            return Err(AgentError::PermissionDenied);
+        }
+        let failure = |_: reqwest::Error| AgentError::Zulip("attachment transport failed".into());
+        let mut res = self
+            .authenticate(self.client.get(url.clone()))
             .send()
             .await
-            .map_err(|e| AgentError::Zulip(format!("HTTP error during file download: {e}")))?;
+            .map_err(failure)?;
+        if res.status().is_redirection() {
+            // Only follow an external storage redirect once, without Basic auth.
+            let target = res
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| url.join(v).ok())
+                .ok_or(AgentError::PermissionDenied)?;
+            if target.scheme() != "https"
+                || target.origin() == base.origin()
+                || !target.username().is_empty()
+                || target.password().is_some()
+            {
+                return Err(AgentError::PermissionDenied);
+            }
+            res = self.client.get(target).send().await.map_err(failure)?;
+        }
 
         let status = res.status();
         if !status.is_success() {
@@ -704,8 +742,7 @@ impl ZulipBot {
         let mut collected: Vec<u8> = Vec::new();
         let mut stream = res.bytes_stream();
         while let Some(chunk_result) = stream.next().await {
-            let chunk = chunk_result
-                .map_err(|e| AgentError::Zulip(format!("Failed to read file chunk: {e}")))?;
+            let chunk = chunk_result.map_err(failure)?;
 
             if collected.len() + chunk.len() > max_bytes {
                 return Err(AgentError::Zulip(format!(

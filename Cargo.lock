@@ -1972,6 +1972,7 @@ dependencies = [
  "libheif-rs",
  "mockall",
  "notify",
+ "percent-encoding",
  "regex",
  "reqwest",
  "rmcp",
