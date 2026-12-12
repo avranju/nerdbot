@@ -130,16 +130,17 @@ docker compose up -d
 Diagnostics are disabled by default. To expose a local owner-only Unix domain socket for live process state, context snapshots, and prompt/tool spec metadata, pass an explicit socket path:
 
 ```bash
-cargo run -- --diagnostics-socket /tmp/nerdbot/nerdbot.sock
+install -d -m 0700 "$XDG_RUNTIME_DIR/nerdbot"
+cargo run -- --diagnostics-socket "$XDG_RUNTIME_DIR/nerdbot/nerdbot.sock"
 ```
 
 Query the running instance with the same socket path:
 
 ```bash
-cargo run -- --diagnostics-socket /tmp/nerdbot/nerdbot.sock diagnostics ping
-cargo run -- --diagnostics-socket /tmp/nerdbot/nerdbot.sock diagnostics list-sessions
-cargo run -- --diagnostics-socket /tmp/nerdbot/nerdbot.sock diagnostics show --channel-id telegram --conversation-id 123456
-cargo run -- --diagnostics-socket /tmp/nerdbot/nerdbot.sock diagnostics show --session-id <uuid> --json
+cargo run -- --diagnostics-socket "$XDG_RUNTIME_DIR/nerdbot/nerdbot.sock" diagnostics ping
+cargo run -- --diagnostics-socket "$XDG_RUNTIME_DIR/nerdbot/nerdbot.sock" diagnostics list-sessions
+cargo run -- --diagnostics-socket "$XDG_RUNTIME_DIR/nerdbot/nerdbot.sock" diagnostics show --channel-id telegram --conversation-id 123456
+cargo run -- --diagnostics-socket "$XDG_RUNTIME_DIR/nerdbot/nerdbot.sock" diagnostics show --session-id <uuid> --json
 ```
 
 #### Viewing Full Prompt and Spec Bodies
@@ -147,7 +148,7 @@ cargo run -- --diagnostics-socket /tmp/nerdbot/nerdbot.sock diagnostics show --s
 By default, the actual text of prompts and tool specs is hidden from the console rendering to prevent terminal noise. To inspect the full effective personality prompt (with timezone context), the compaction summary prompt, and the full JSON specs of all registered tools, add the `--show-prompts` flag:
 
 ```bash
-cargo run -- --diagnostics-socket /tmp/nerdbot/nerdbot.sock diagnostics show --channel-id telegram --conversation-id 123456 --show-prompts
+cargo run -- --diagnostics-socket "$XDG_RUNTIME_DIR/nerdbot/nerdbot.sock" diagnostics show --channel-id telegram --conversation-id 123456 --show-prompts
 ```
 
 #### Docker Diagnostics Mount
@@ -172,7 +173,7 @@ services:
 Before starting the container, create and set correct permissions on the host path:
 
 ```bash
-mkdir -p ./run
+install -d -m 0700 ./run
 chown -R 1000:1000 ./run
 chmod 700 ./run
 ```
@@ -215,6 +216,24 @@ type = "streamable_http"
 url = "http://127.0.0.1:8090/mcp"
 bearer_token_env = "MAILINDEX_API_TOKEN"
 ```
+
+## Shell isolation and AppArmor
+
+Keep shell disabled unless every allowed sender is trusted. Both Bubblewrap modes
+expose the workspace and read-only executable/library directories, not the
+whole host filesystem. Keep private data outside those directories. The Docker
+image does not install Bubblewrap. Never switch to direct execution to work around
+missing isolation: it grants the service account's host permissions and environment.
+
+On Ubuntu use the distribution's supported Bubblewrap and AppArmor packages.
+Leave `kernel.apparmor_restrict_unprivileged_userns` enabled (check with
+`sysctl kernel.apparmor_restrict_unprivileged_userns`). Resolve
+`readlink -f "$(command -v bwrap)"`, inspect the packaged profile in
+`/etc/apparmor.d/` for an attachment to **that exact root-owned executable**
+and a scoped `userns,` rule, not a wildcard, interpreter or writable path.
+Check the named profile is loaded with `sudo aa-status`. If the package doesn't
+supply a matching policy or the runtime still denies namespaces, leave the
+shell off and consult the distribution administrator.
 
 ## Configuration
 
@@ -267,13 +286,15 @@ Run `cargo run -- onboard` for an interactive setup flow, or copy `config.toml.e
 | | `hard_context_threshold` | Fraction that forces context bounding (default: `0.85`) |
 | | `recent_turns_to_preserve` | Raw turns kept after summary (default: `30`) |
 | | `reserved_tool_loop_tokens` | Tokens reserved for tool-loop headroom (default: `8192`) |
+| `[llm]` | `timeout_secs` | Overall call deadline including retries (1–3600; default 120) |
 | `[llm]` | `context_window_tokens` | Total context window size in tokens (default: `128000`) |
 | `[scheduler]` | `run_overdue_one_shots_on_startup` | Run missed one-shot jobs on startup (default: `false`) |
-| `[shell]` | `allowed_commands` | Allowlist for shell execution (empty = allow all) |
+| `[shell]` | `enabled` | Off by default. Requires explicit sender allowlists for every enabled channel. |
+|  | `allowed_commands` | Allowlist for shell execution (empty = allow all) |
 | | `denied_commands` | Always-blocked commands |
 | | `max_output_bytes` | Max shell output size (default: `1048576`) |
 | | `timeout_secs` | Shell command timeout (default: `30`) |
-| | `sandbox_mode` | Isolation mode: `none`, `bwrap`, or `bwrap-strict` (default: `none`; `none` is direct host execution, not a security sandbox) |
+| | `sandbox_mode` | Isolation mode: `none`, `bwrap`, or `bwrap-strict` (default: `bwrap`; `none` is direct host execution, not a security sandbox) |
 | | `network_access` | Bubblewrap network policy: `disabled` or `host` (default: `disabled`) |
 | `[exa]` | `api_key_env` | Environment variable for Exa API key |
 | | `max_results` | Max web search results (default: `5`) |
@@ -316,8 +337,8 @@ api_key_env = "ZULIP_BOT_API_KEY"
 site_url = "https://your-org.zulipchat.com"
 # web_hook_token_env = "ZULIP_WEBHOOK_TOKEN"  # required when ingress = "webhook"
 allowed_conversations = [
-    { channel_id = "zulip", conversation_id = "general" },                    # All topics in "general"
-    { channel_id = "zulip", conversation_id = "engineering", thread_id = "alerts" },  # Only "alerts" topic
+    { channel_id = "zulip", conversation_id = "stream:42" },                    # All topics in "general"
+    { channel_id = "zulip", conversation_id = "stream:57", thread_id = "alerts" },  # Only "alerts" topic
 ]
 allowed_senders = []  # Empty = allow all senders
 ```

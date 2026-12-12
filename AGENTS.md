@@ -313,10 +313,7 @@ WebFetch, FileIo, SandboxViolation, TokenEstimation, Compaction, PermissionDenie
 Timeout, Generic.
 
 ### Bubblewrap Sandbox — Known Limitations
-- **AppArmor on Ubuntu 24.04+**: The default AppArmor policy blocks unprivileged
-  user namespace creation. Workaround: set `kernel.apparmor_restrict_unprivileged_userns=0`
-  via sysctl or GRUB. This is a well-known issue affecting Flatpak, Podman, and
-  OpenAI Codex as well.
+- **AppArmor on Ubuntu**: keep host-wide restrictions enabled; use only a distribution-supported executable-specific Bubblewrap profile as described in README.md. Leave shell disabled if isolation is unavailable.
 - **Linux-only**: Bubblewrap requires user namespaces (Linux-specific).
 - **Kernel version**: User namespaces require kernel 3.8+. Both are widely
   available on modern systems.

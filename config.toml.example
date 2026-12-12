@@ -67,12 +67,12 @@ max_text_document_chars = 32768
 # Active presence heartbeat interval in seconds when enabled.
 # presence_ping_interval_secs = 60
 # Allowed Zulip conversations using ConversationAddressPattern syntax.
-# conversation_id matches stream name; thread_id matches topic name.
+# conversation_id matches stream:<numeric ID>; thread_id matches topic name.
 # thread_id = None (omitted) matches all topics in a stream.
 # Leave empty to allow all streams and senders (development mode).
 # allowed_conversations = [
-#     { channel_id = "zulip", conversation_id = "general" },
-#     { channel_id = "zulip", conversation_id = "engineering", thread_id = "alerts" },
+#     { channel_id = "zulip", conversation_id = "stream:42" },
+#     { channel_id = "zulip", conversation_id = "stream:57", thread_id = "alerts" },
 # ]
 # Allowed Zulip sender email addresses.
 # Leave empty to allow all senders (development mode).
@@ -150,7 +150,7 @@ timeout_secs = 30
 #
 # - "bwrap": Bubblewrap namespace isolation. Commands run inside a
 #   sandbox with:
-#   • Read-only system files (/usr, /etc, /lib, /bin, /sbin)
+#   • Read-only command and library directories (not host / or /etc)
 #   • Read-write workspace access
 #   • PID namespace (can't see host processes)
 #   • Network access controlled by network_access below
@@ -166,10 +166,9 @@ timeout_secs = 30
 #   yum install bubblewrap (RHEL/Fedora)
 #   pacman -S bubblewrap (Arch)
 #
-# Note: Ubuntu 24.04+ blocks unprivileged user namespaces by default
-# via AppArmor. Workaround: set
-#   kernel.apparmor_restrict_unprivileged_userns=0
-# via sysctl or GRUB.
+# On Ubuntu keep the host's AppArmor user namespace restriction enabled.
+# Use a distribution-supported profile for the exact Bubblewrap executable;
+# see README.md for checks. If unavailable, keep shell.enabled = false.
 sandbox_mode = "bwrap"
 
 # Bubblewrap network access policy: "disabled" or "host".
