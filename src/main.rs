@@ -559,18 +559,24 @@ async fn run_channel_ingress_loops(
         });
     }
     if let Some(zulip) = zulip {
+        let handler = handler.clone();
         let shutdown = shutdown.subscribe();
         loops.spawn(async move {
             run_zulip_ingress_loop(zulip, handler, shutdown).await;
         });
     }
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("SIGTERM listener");
+    tokio::select! {
+     _=tokio::signal::ctrl_c()=>(),
+     _=terminate.recv()=>(),
+     result=loops.join_next()=>{if let Some(Err(error))=result{error!(%error,"Channel ingress task failed");}}
+    }
+    handler.shutdown_models();
     stop_and_drain_ingress(&mut loops, &shutdown).await;
 }
 
 async fn stop_and_drain_ingress(loops: &mut JoinSet<()>, shutdown: &watch::Sender<bool>) {
-    if let Some(Err(error)) = loops.join_next().await {
-        error!(%error, "Channel ingress task failed");
-    }
     // One channel may stop on an error while another is still polling. Signal all
     // remaining loops and await them rather than detaching their JoinHandles.
     shutdown.send_replace(true);

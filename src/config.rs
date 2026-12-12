@@ -304,6 +304,8 @@ pub struct LlmConfig {
     /// Delay between transient LLM network retry attempts, in seconds.
     #[serde(default = "default_llm_retry_interval_secs")]
     pub retry_interval_secs: u64,
+    #[serde(default = "default_llm_timeout")]
+    pub timeout_secs: u64,
 }
 
 impl Default for LlmConfig {
@@ -317,6 +319,7 @@ impl Default for LlmConfig {
             context_window_tokens: default_context_window_tokens(),
             max_retries: default_llm_max_retries(),
             retry_interval_secs: default_llm_retry_interval_secs(),
+            timeout_secs: default_llm_timeout(),
         }
     }
 }
@@ -552,6 +555,9 @@ fn default_context_window_tokens() -> usize {
 fn default_llm_max_retries() -> u32 {
     4
 }
+fn default_llm_timeout() -> u64 {
+    120
+}
 fn default_llm_retry_interval_secs() -> u64 {
     10
 }
@@ -684,6 +690,11 @@ impl AppConfig {
 
     /// Validate cross-field configuration constraints after TOML defaults are applied.
     pub fn validate(&self) -> Result<(), AgentError> {
+        if !(1..=3600).contains(&self.llm.timeout_secs) {
+            return Err(AgentError::Config(
+                "llm.timeout_secs must be in 1..=3600".into(),
+            ));
+        }
         if let Some(endpoint) = &self.llm.endpoint {
             secure_endpoint(endpoint)?;
         }

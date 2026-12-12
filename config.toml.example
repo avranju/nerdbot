@@ -116,6 +116,8 @@ max_output_tokens = 4096
 # for a local LLM server to come back after the first failed call.
 # max_retries = 4
 # retry_interval_secs = 10
+# Overall deadline per model call, including retries and sleeps.
+timeout_secs = 120
 
 # ── Context Management ────────────────────────────────────────────
 [context]

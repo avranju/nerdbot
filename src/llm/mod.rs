@@ -26,6 +26,7 @@ pub mod fake;
 /// the `FakeProvider` (for tests).
 #[async_trait]
 pub trait LlmExecutor: Send + Sync {
+    fn shutdown(&self) {}
     /// Execute a chat completion request for the given model.
     async fn complete(
         &self,
@@ -45,6 +46,8 @@ pub struct LlmClient {
     client: genai::Client,
     max_retries: u32,
     retry_interval: Duration,
+    deadline: Duration,
+    shutdown: tokio::sync::watch::Sender<bool>,
 }
 
 impl LlmClient {
@@ -101,6 +104,8 @@ impl LlmClient {
         Ok(Self {
             client: builder.build(),
             max_retries: config.llm.max_retries,
+            deadline: Duration::from_secs(config.llm.timeout_secs),
+            shutdown: tokio::sync::watch::channel(false).0,
             retry_interval: Duration::from_secs(config.llm.retry_interval_secs),
         })
     }
@@ -116,41 +121,52 @@ fn normalize_endpoint(endpoint: &str) -> String {
 
 #[async_trait]
 impl LlmExecutor for LlmClient {
+    fn shutdown(&self) {
+        self.shutdown.send_replace(true);
+    }
     async fn complete(
         &self,
         model: &str,
         request: ChatRequest,
         options: ChatOptions,
     ) -> Result<ChatResponse, AgentError> {
+        let mut shutdown = self.shutdown.subscribe();
+        tokio::select! {
+         biased;
+         _=shutdown.wait_for(|stopped|*stopped)=>Err(AgentError::LlmProvider("service stopping".into())),
+         _=tokio::time::sleep(self.deadline)=>Err(AgentError::Timeout("model call deadline exceeded".into())),
+         result=async {
         let mut attempt = 0;
-        let incident = uuid::Uuid::new_v4();
+                let incident = uuid::Uuid::new_v4();
 
-        loop {
-            match self
-                .client
-                .exec_chat(model, request.clone(), Some(&options))
-                .await
-            {
-                Ok(response) => return Ok(response),
-                Err(err) if attempt < self.max_retries && is_transient_llm_error(&err) => {
-                    attempt += 1;
-                    warn!(
-                        attempt,
-                        max_retries = self.max_retries,
-                        retry_interval_secs = self.retry_interval.as_secs(),
-                        incident = %incident, category = %safe_category(&err),
-                        "transient LLM call failed; retrying"
-                    );
-                    tokio::time::sleep(self.retry_interval).await;
+                loop {
+                    match self
+                        .client
+                        .exec_chat(model, request.clone(), Some(&options))
+                        .await
+                    {
+                        Ok(response) => return Ok(response),
+                        Err(err) if attempt < self.max_retries && is_transient_llm_error(&err) => {
+                            attempt += 1;
+                            warn!(
+                                attempt,
+                                max_retries = self.max_retries,
+                                retry_interval_secs = self.retry_interval.as_secs(),
+                                incident = %incident, category = %safe_category(&err),
+                                "transient LLM call failed; retrying"
+                            );
+                            tokio::time::sleep(self.retry_interval).await;
+                        }
+                        Err(err) => {
+                            return Err(AgentError::LlmProvider(format!(
+                                "{} (request {incident})",
+                                safe_category(&err)
+                            )));
+                        }
+                    }
                 }
-                Err(err) => {
-                    return Err(AgentError::LlmProvider(format!(
-                        "{} (request {incident})",
-                        safe_category(&err)
-                    )));
-                }
-            }
-        }
+         }=>result
+         }
     }
 }
 

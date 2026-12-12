@@ -51,6 +51,9 @@ pub struct ChannelMessageHandlerInput {
 }
 
 impl ChannelMessageHandler {
+    pub fn shutdown_models(&self) {
+        self.llm.shutdown();
+    }
     pub fn new(input: ChannelMessageHandlerInput) -> Self {
         let loop_config = AgentLoopConfig {
             max_tool_iterations: input.config.agent.max_tool_iterations,

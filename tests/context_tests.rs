@@ -34,6 +34,7 @@ fn test_default_budget() {
         context_window_tokens: 128_000,
         max_retries: 4,
         retry_interval_secs: 10,
+        timeout_secs: 120,
     };
     let ctx = nerdbot::config::ContextConfig {
         soft_compaction_threshold: 0.60,
