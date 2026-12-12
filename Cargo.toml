@@ -5,9 +5,9 @@ edition = "2024"
 
 [dependencies]
 rustix = { version = "1.1.6", features = ["fs", "process", "net"] }
-tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "signal", "process", "time", "net", "io-util"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal", "process", "time", "net", "io-util"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json = "1.0.157"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 toml = "1.1.6"
@@ -18,7 +18,7 @@ axum = "0.8.9"
 reqwest = { version = "0.13.5", features = ["json", "rustls", "stream"] }
 futures = "0.3.34"
 base64 = "0.23.1"
-url = "2.5.8"
+url = "2.5.9"
 percent-encoding = "2"
 genai = "0.6.5"
 clap = { version = "4.6.7", features = ["derive"] }
