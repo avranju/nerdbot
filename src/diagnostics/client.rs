@@ -56,6 +56,19 @@ pub async fn send_request(
     }
 }
 
+// Escape field contents, not the renderer's own layout.
+fn field(value: &str) -> String {
+    let mut out = String::new();
+    for c in value.chars() {
+        if c.is_control() || matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c)
+        }
+    }
+    out
+}
+
 /// Render a diagnostics response for interactive terminal use.
 pub fn render_human(response: &DiagnosticsResponse) -> String {
     match response {
@@ -75,7 +88,8 @@ pub fn render_human(response: &DiagnosticsResponse) -> String {
                 .map(|summary| {
                     format!(
                         "{} (covers through {})",
-                        summary.id, summary.covers_through_message_id
+                        field(&summary.id),
+                        field(&summary.covers_through_message_id)
                     )
                 })
                 .unwrap_or_else(|| "none".to_string());
@@ -101,10 +115,10 @@ pub fn render_human(response: &DiagnosticsResponse) -> String {
                    Personality prompt:       {} tokens ({} chars, timezone={})\n\
                    Summary prompt:           {} tokens ({} chars)\n\
                    Registered tools:         {} tools, {} tokens",
-                session.id,
-                session.channel_id,
-                session.conversation_id,
-                session.thread_id.as_deref().unwrap_or("none"),
+                field(&session.id),
+                field(&session.channel_id),
+                field(&session.conversation_id),
+                field(session.thread_id.as_deref().unwrap_or("none")),
                 session.updated_at,
                 context.raw_message_count,
                 context.preserved_raw_message_count,
@@ -119,7 +133,7 @@ pub fn render_human(response: &DiagnosticsResponse) -> String {
                 summary,
                 effective_personality.token_estimate,
                 effective_personality.char_count,
-                effective_personality.timezone,
+                field(&effective_personality.timezone),
                 summary_prompt.token_estimate,
                 summary_prompt.char_count,
                 tool_spec.count,
@@ -127,10 +141,16 @@ pub fn render_human(response: &DiagnosticsResponse) -> String {
             );
 
             if let Some(ref body) = effective_personality.body {
-                output.push_str(&format!("\n\n--- Effective Personality Prompt ---\n{body}"));
+                output.push_str(&format!(
+                    "\n\n--- Effective Personality Prompt ---\n{}",
+                    field(body)
+                ));
             }
             if let Some(ref body) = summary_prompt.body {
-                output.push_str(&format!("\n\n--- Compaction Summary Prompt ---\n{body}"));
+                output.push_str(&format!(
+                    "\n\n--- Compaction Summary Prompt ---\n{}",
+                    field(body)
+                ));
             }
             if let Some(ref specs) = tool_spec.specs {
                 output.push_str(&format!(
@@ -141,7 +161,7 @@ pub fn render_human(response: &DiagnosticsResponse) -> String {
 
             output
         }
-        DiagnosticsResponse::Error { message } => format!("Diagnostics error: {message}"),
+        DiagnosticsResponse::Error { message } => format!("Diagnostics error: {}", field(message)),
     }
 }
 
@@ -161,11 +181,15 @@ fn render_sessions(sessions: &[SessionDiagnostics]) -> String {
         let thread = session
             .thread_id
             .as_ref()
-            .map(|thread| format!("#{thread}"))
+            .map(|thread| format!("#{}", field(thread)))
             .unwrap_or_default();
         output.push_str(&format!(
             "  {}  conversation={}/{}{}  updated={}\n",
-            session.id, session.channel_id, session.conversation_id, thread, session.updated_at
+            field(&session.id),
+            field(&session.channel_id),
+            field(&session.conversation_id),
+            thread,
+            session.updated_at
         ));
     }
     output.trim_end().to_string()
@@ -176,9 +200,12 @@ fn render_compaction_state(state: &CompactionState) -> String {
         CompactionState::Idle => "idle".to_string(),
         CompactionState::Running {
             target_through_message_id,
-        } => format!("running (target={target_through_message_id})"),
+        } => format!("running (target={})", field(target_through_message_id)),
         CompactionState::RunningAndDirty {
             target_through_message_id,
-        } => format!("running_and_dirty (target={target_through_message_id})"),
+        } => format!(
+            "running_and_dirty (target={})",
+            field(target_through_message_id)
+        ),
     }
 }
