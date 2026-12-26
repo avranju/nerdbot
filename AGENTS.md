@@ -306,7 +306,7 @@ ToolRegistry registration is fallible and collision-safe. Built-ins use the `bui
 - The upgraded `libheif-rs` 3.0 keeps default features disabled with `v1_17` and `image`, preserving compatibility with the existing system libheif requirement and Docker images.
 
 ### Docker Packaging
-- **Dockerfile** — multi-stage build: `rust:1.96-slim-trixie` for compilation, `debian:trixie-slim` for runtime with `libsqlite3-0`, `libheif1` (HEIC/HEIF decoding), and `ca-certificates`, non-root `nerdbot` user
+- **Dockerfile** — multi-stage build: `rust:1.96-slim-trixie` for compilation, `debian:trixie-slim` for runtime with `libsqlite3-0`, `libheif1` (HEIC/HEIF decoding), and `ca-certificates`, non-root `nerdbot` user (`1000:1000`). Workspace utilities include OpenSSH client, curl, wget, jq, Python 3 with system requests and venv support, Git, rsync, zip/unzip, iputils-ping and dnsutils. Bubblewrap is not installed. Packaging does not enable shell execution or remove curl/wget from the default command denylist.
 - **docker-compose.yml** — named volume for SQLite data, read-only config mount, writable workspace mount, environment-variable-based secrets
 - **.gitea/workflows/docker-image.yml** — manually triggered Gitea Actions workflow. It accepts a required `tag` input, builds `git.nerdworks.dev/avranju/nerdbot:<tag>` from the repository root `Dockerfile`, and pushes it to the Gitea container registry using the `REGISTRY_USERNAME` Actions variable and `PACKAGE_TOKEN` Actions secret.
 - Entrypoint: `nerdbot --config /config/config.toml`

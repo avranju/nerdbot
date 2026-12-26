@@ -452,6 +452,19 @@ your-project/
 └── Dockerfile               # Multi-stage build (or use the one in this repo)
 ```
 
+### Runtime tools
+
+The image runs as `1000:1000` and includes Bash, OpenSSH client, `curl`, `wget`,
+`jq`, Git, `rsync`, `zip`, `unzip`, `ping`, `dig`, and `nslookup`. The system
+`python3` includes `requests` and can create virtual environments with
+`python3 -m venv`. A fresh virtual environment does not inherit system packages
+by default.
+
+Installing these tools does not enable `shell_execute` or change its policy.
+The shell is off by default, and the default `denied_commands` list includes
+`curl` and `wget`. Command-name filters are not a sandbox. The image does not
+include Bubblewrap.
+
 ### Environment Variables
 
 | Variable | Required | Description |
@@ -509,7 +522,7 @@ To let the service continue after logout, run `loginctl enable-linger "$USER"` o
 
 ### Cross-compilation
 
-The Dockerfile uses `rust:1.96-slim-bookworm` as the build stage. For cross-compilation (e.g., `aarch64`), use Docker Buildx:
+The Dockerfile uses `rust:1.96-slim-trixie` as the build stage. For cross-compilation (e.g., `aarch64`), use Docker Buildx:
 
 ```bash
 docker buildx build --platform linux/arm64 -t nerdbot:latest .

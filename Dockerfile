@@ -20,11 +20,25 @@ RUN cargo build --release
 # ── Stage 2: Runtime ──────────────────────────────────────────────
 FROM debian:trixie-slim
 
-# No SQLite dev dependency at runtime — runtime libsqlite3-0 is installed below
-# libheif1 provides HEIC/HEIF decoding support at runtime
+# Runtime libraries and utilities for workspace automations.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-    libsqlite3-0 libheif1 ca-certificates openssh-client && \
+        libsqlite3-0 \
+        libheif1 \
+        ca-certificates \
+        openssh-client \
+        curl \
+        wget \
+        jq \
+        python3 \
+        python3-requests \
+        python3-venv \
+        git \
+        rsync \
+        unzip \
+        zip \
+        iputils-ping \
+        dnsutils && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
